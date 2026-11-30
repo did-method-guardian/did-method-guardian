@@ -454,9 +454,13 @@ For a `create`, there is no current key, guardian or successor, and N is 0.
 
 ### 10.3 Held keys
 
-<a id="req-10-13"></a>[**REQ-10-13.**](#req-10-13) A registrar that holds a private key for an identity *MUST* create a proof with that key only for a secured document ([REQ-5-12](#req-5-12)) that a request authenticated as that identity contains or names by its hash, or for the `create` of that identity in the request that creates it.
+<a id="req-10-13"></a>[**REQ-10-13.**](#req-10-13) A registrar that holds a private key for an identity *MUST* create a proof with that key only:
 
-<a id="req-10-14"></a>[**REQ-10-14.**](#req-10-14) Apart from the `attestation`, one request *MUST NOT* cause a registrar to create proofs for more than one identity, except that a request authenticated as an identity *MAY* also cause the proofs on the `create` of an identity that the request creates.
+1. for a secured document ([REQ-5-12](#req-5-12)) that a request authenticated as that identity contains or names by its hash;
+2. for the `create` of that identity, in the request that creates it; or
+3. for an `update` of that identity that installs that key, when the current `keys` of that identity include a key the registrar holds, the registrar generated the new key for that `update`, and the request is authenticated as a guardian or successor of that identity whose entry has standing ([REQ-10-6](#req-10-6)).
+
+<a id="req-10-14"></a>[**REQ-10-14.**](#req-10-14) Apart from the `attestation`, one request *MUST NOT* cause a registrar to create proofs for more than one identity, except that a request authenticated as an identity *MAY* also cause the proofs on the `create` of an identity that the request creates, or the proof of [REQ-10-13](#req-10-13) item 3.
 
 ## 11. Resolution
 
@@ -540,7 +544,7 @@ This section is non-normative.
 
 **Domain transfer.** A new owner of a domain controls its registrar. The new owner cannot produce logs that match recorded anchors.
 
-**Registrar-held keys.** A registrar that holds an identity's key can create proofs as that identity. [REQ-10-13](#req-10-13) and [REQ-10-14](#req-10-14) limit when it may do so, but no other party can check that limit.
+**Registrar-held keys.** A registrar that holds an identity's key can create proofs as that identity. [REQ-10-13](#req-10-13) and [REQ-10-14](#req-10-14) limit when it may do so, but no other party can check that limit. Under REQ-10-13 item 3, a guardian or successor can cause a registrar to generate a new held key for a ward. The `update` that installs it still requires the approvals of [REQ-7-6](#req-7-6). The registrar issues the ward's new login secret to the request that completes the `update`, so the party that sends that request controls the ward's account until it passes the secret to the ward.
 
 **Checking a registrar.** Registrar requirements fall into three groups:
 

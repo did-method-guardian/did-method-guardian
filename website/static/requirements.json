@@ -703,7 +703,7 @@
       "id": "REQ-10-13",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-10-13",
       "section": "10.3 Held keys",
-      "text": "A registrar that holds a private key for an identity *MUST* create a proof with that key only for a secured document ([REQ-5-12](#req-5-12)) that a request authenticated as that identity contains or names by its hash, or for the `create` of that identity in the request that creates it.",
+      "text": "A registrar that holds a private key for an identity *MUST* create a proof with that key only:\n\n1. for a secured document ([REQ-5-12](#req-5-12)) that a request authenticated as that identity contains or names by its hash;\n2. for the `create` of that identity, in the request that creates it; or\n3. for an `update` of that identity that installs that key, when the current `keys` of that identity include a key the registrar holds, the registrar generated the new key for that `update`, and the request is authenticated as a guardian or successor of that identity whose entry has standing ([REQ-10-6](#req-10-6)).",
       "tests": [
         "packages/server/tests/http-endpoints.test.ts"
       ]
@@ -712,7 +712,7 @@
       "id": "REQ-10-14",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-10-14",
       "section": "10.3 Held keys",
-      "text": "Apart from the `attestation`, one request *MUST NOT* cause a registrar to create proofs for more than one identity, except that a request authenticated as an identity *MAY* also cause the proofs on the `create` of an identity that the request creates.",
+      "text": "Apart from the `attestation`, one request *MUST NOT* cause a registrar to create proofs for more than one identity, except that a request authenticated as an identity *MAY* also cause the proofs on the `create` of an identity that the request creates, or the proof of [REQ-10-13](#req-10-13) item 3.",
       "tests": []
     },
     {
