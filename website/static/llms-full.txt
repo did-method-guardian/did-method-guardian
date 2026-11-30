@@ -843,7 +843,7 @@ Named `/guardian-login`/`/guardian-logout`, not the shorter `/login`/`/logout`, 
 
 **An accepted `update` that actually changes `keys` revokes every existing `gw_session` for that DID and invalidates `login_secret` itself**, regardless of which path produced it (self-service rotation, take-custody, or a guardian's own recovery) -- a session proves `login_secret`, not possession of any key, so a key rotation meant to recover from a stolen key must not leave a stolen `login_secret` (or a session already opened with it) still working straight through it. A `services`/`alsoKnownAs`-only update, with the same `keys` as before, leaves both alone.
 
-**Post-recovery `login_secret` reissue:** when that same `update` was accepted on guardian approval rather than any key of the ward's own -- the actual recovery case, not a self-service rotation -- and this registrar holds a key for the ward (so `login_secret` is a real credential of theirs at all), it issues a fresh one in the same step, rather than leaving the ward locked out with no self-service way back in. The response to whichever request just finalized the operation -- `POST .../operations`, `/propose`, `/pending/<id>/sign`, or the browser voting page's own `/pending/<id>/sign-as-self` (shown inline there, not in a redirect) -- carries it once, as `login_secret`, the same field name `/register` and `/login-secret` already use; that response belongs to the guardian who just signed, never to the ward. Pass it to the ward out of band. The ward's own account dashboard (§8) shows a prompt to set a password of its own the first time it logs in afterward, and the generated one stops working the moment it does -- `held_keys.must_change_password` (migration `0015`) is what the dashboard checks, cleared by the same call that sets any new credential (`.../login-secret`, self-service or operator-level).
+**Post-recovery `login_secret` reissue:** when that same `update` was accepted on guardian approval rather than any key of the ward's own -- the actual recovery case, not a self-service rotation -- and this registrar holds a key for the ward (so `login_secret` is a real credential of theirs at all), it issues a fresh one in the same step, rather than leaving the ward locked out with no self-service way back in. The response to whichever request just finalized the operation -- `POST .../operations`, `/propose`, `/pending/<id>/sign`, or the browser voting page's own `/pending/<id>/sign-as-self` (shown inline there, not in a redirect) -- carries it once, as `login_secret`, the same field name `/register` and `/login-secret` already use; that response belongs to the guardian who just signed, never to the ward. Pass it to the ward out of band. The ward's own account dashboard (§8) shows a prompt to set a password of its own the first time it logs in afterward, and the generated one stops working the moment it does -- `held_keys.must_change_password` is what the dashboard checks, cleared by the same call that sets any new credential (`.../login-secret`, self-service or operator-level).
 
 ### 5.1 Dynamic client registration (RFC 7591)
 
@@ -1110,17 +1110,24 @@ did:guardian fits when guardianship needs to be a property of the identity -- ve
 
 Canonical URL: https://guardianspec.org/docs/how-to/
 
-For an introduction to the method, see the [guide](/docs/) first -- this page assumes you already know what a ward and a guardian are, and gets straight to running things.
+This page assumes you know what a ward and a guardian are. If you don't, read the [guide](/docs/) first.
 
-## Quickstart
+## What you need
 
-Create an identity, resolve it, and add a guardian, using [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli):
+- Node.js 18 or later, and npm.
+- The [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) command-line tool.
+
+Install it:
 
 ```text {linenos=false}
 npm install -g @did-guardian/cli
 ```
 
-**Create an identity:**
+To build it from a clone of the repository instead, run `npm install`, `npm run build --workspace=packages/lib` and `npm run build --workspace=packages/cli`, then `npm link` it from `packages/cli`.
+
+## Quickstart
+
+### 1. Register an identity
 
 ```text {linenos=false}
 did-guardian register alice --registrar guardianspec.org
@@ -1129,24 +1136,36 @@ did-guardian register alice --registrar guardianspec.org
 ```text {linenos=false}
 Created did:guardian:guardianspec.org:alice
 
-Login secret (shown once -- save it now, there's no recovery path if you lose it):
+Login secret (shown once -- save it now):
 <secret>
+
+This identity has no guardian yet -- register a guardian the same way, log in as them, and run "did-guardian guardian adopt did:guardian:guardianspec.org:alice" ...
 ```
 
-**Resolve it.** No authentication needed -- this works for anyone, anywhere:
+The registrar now holds the key for `alice`. Save the login secret. The registrar shows it once. If you lose it, the guardians of `alice` can recover the identity, and the registrar then issues a new login secret. See [Recover after a lost key](/docs/how-to/recover-lost-key/).
+
+### 2. Resolve it
+
+Resolution needs no login. Anyone can run it:
 
 ```text {linenos=false}
 did-guardian resolve did:guardian:guardianspec.org:alice
 ```
 
 ```text {linenos=false}
-First resolution of did:guardian:guardianspec.org:alice -- pinned anchor <anchor>.
-{ "...": "an ordinary W3C DID Core document" }
+First resolution of did:guardian:guardianspec.org:alice -- pinned anchor <anchor>, version <version>.
+{ "...": "a W3C DID Core document" }
+
+No guardians or successor -- fully self-governing.
 ```
 
-That pin is the CLI's own record that this is the same `alice` it saw before -- a later resolution with a different anchor gets reported loudly, not silently accepted.
+The CLI records the anchor and version of each log it fetches ([REQ-11-3](/docs/did-guardian-spec-v1.0.0/#req-11-3)). A later fetch with a different anchor is reported as a different identity. A log that no longer contains the recorded version is reported as rolled back or forked ([REQ-11-4](/docs/did-guardian-spec-v1.0.0/#req-11-4)). In either case the command prints no document and exits non-zero.
 
-**Add a guardian.** Register a second identity for whoever's becoming the guardian, log in as them, and adopt -- two steps, each its own identity:
+### 3. Add a guardian
+
+Adding a guardian takes two steps. The guardian accepts the ward first. Then the ward approves the guardian.
+
+Register the guardian, log in as it, and accept `alice` as its ward:
 
 ```text {linenos=false}
 did-guardian register bob --registrar guardianspec.org
@@ -1154,40 +1173,66 @@ did-guardian login did:guardian:guardianspec.org:bob --login-secret <bob's secre
 did-guardian guardian adopt did:guardian:guardianspec.org:alice
 ```
 
-That prints a pending id. Whoever controls `alice` (here, the same person, for this walkthrough) logs in as `alice` and finishes it:
+```text {linenos=false}
+did:guardian:guardianspec.org:bob has accepted did:guardian:guardianspec.org:alice as its own ward.
+
+Waiting on did:guardian:guardianspec.org:alice's own approval to finish adding did:guardian:guardianspec.org:bob as its guardian -- whoever controls did:guardian:guardianspec.org:alice should now log in as it and run:
+  did-guardian guardian confirm-adopt did:guardian:guardianspec.org:alice <pending id>
+```
+
+Log in as `alice` and run the command it printed. The CLI keeps one session at a time, so this login replaces the session for `bob`:
 
 ```text {linenos=false}
 did-guardian login did:guardian:guardianspec.org:alice --login-secret <alice's secret>
 did-guardian guardian confirm-adopt did:guardian:guardianspec.org:alice <pending id>
 ```
 
-A guardian relationship exists only once both sides have signed for it -- `bob`'s own consent to take on the role, and `alice`'s own approval of `bob` as its guardian.
+The command shows which guardian it adds and the full operation, then asks `Add did:guardian:guardianspec.org:bob as your guardian? [y/N]`. Answer `y`, or pass `-y` to skip the question.
 
-Every command above has a plain HTTP equivalent too -- see the [registrar API doc](/docs/registrar/) for the exact requests, or point the CLI through a local HTTP proxy to see exactly what it sent and got back. `register` and `resolve` also take `--json` directly, for a machine-readable response with no proxy needed.
+```text {linenos=false}
+Done -- did:guardian:guardianspec.org:alice now has did:guardian:guardianspec.org:bob as a guardian.
+```
 
-### Holding a key yourself instead
+Run `did-guardian resolve did:guardian:guardianspec.org:alice` again. The report now lists `bob` as a guardian.
 
-Everything above leaves the registrar holding both keys, encrypted. If you'd rather hold a key yourself, log back in as `alice` specifically first -- the session above is `bob`'s, and `take-custody` acts as whichever identity is actually logged in, never the identity named in the command itself:
+`register` and `resolve` take `--json` for machine-readable output. The [registrar API doc](/docs/registrar/) lists the HTTP request behind each command.
+
+## Hold the key yourself
+
+After the quickstart, the registrar holds the key for `alice`. To hold it yourself, log in as `alice` and take custody:
 
 ```text {linenos=false}
 did-guardian login did:guardian:guardianspec.org:alice --login-secret <alice's secret>
 did-guardian key take-custody did:guardian:guardianspec.org:alice
 ```
 
-That `take-custody` command ends the registrar's custody of `alice`'s key for good -- `did-guardian guardian add`/`recover`/`deactivate` then sign and submit directly with keys you hold, no session needed. If `alice` is herself a guardian of some other ward, its own entry for her goes stale the moment this succeeds (it recorded her keys as they were when she was added) -- see the [registrar doc](/docs/registrar/#2-self-contained-convenience-endpoints) for why, and re-seat that entry with an `updateGuardian` *before* taking custody, not after.
+The command refuses to run unless you are logged in as the identity it names. It asks for confirmation. Pass `-y` to skip the question. It generates a new key and saves it under `<ward-did>-self-held-<timestamp>`. Pass `--new-key <label>` to use a key you already saved.
 
-For a brand-new identity, `did-guardian create <name> --registrar <domain>` builds a create operation with a key you generate yourself and never hand to any registrar, then submits it for real. `create <name> --domain <domain>` (no `--registrar`) builds the same operation fully offline instead, with no network call at all -- useful for understanding the mechanics or embedding [`@did-guardian/lib`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/lib) directly, but the result is a draft until something actually accepts it.
+```text {linenos=false}
+did:guardian:guardianspec.org:alice now holds its key (saved as "<label>"). This registrar can no longer sign on its behalf.
+```
 
-See the CLI's README for the full command list, including `verify` (offline, §8 only) and `operation propose`/`operation sign` (the generic path for an operation needing more approvals than one command can produce).
+This step cannot be undone. The registrar deletes the key it held. Every session and the login secret for `alice` stop working. From now on, sign operations for `alice` with your key and submit them with `did-guardian operation propose`. A proposal finalizes at once if your signature is enough.
 
-## How-to guides
+If `alice` is a guardian of another ward, take care before you run this. That ward's entry for `alice` still lists the old key, so the entry loses standing ([REQ-10-6](/docs/did-guardian-spec-v1.0.0/#req-10-6)). You cannot fix the entry in advance: an `updateGuardian` naming the new key is rejected until the new key is in the log of `alice` ([REQ-10-7](/docs/did-guardian-spec-v1.0.0/#req-10-7)). Afterward, the ward re-seats the entry with one of its current keys and one other guardian ([REQ-7-6](/docs/did-guardian-spec-v1.0.0/#req-7-6)). A ward whose only guardian is `alice` cannot do this.
 
-Each of these walks through one specific task, start to finish, with commands you can run directly.
+## Create a self-held identity
 
-- [Give an AI agent an identity a human can revoke](/docs/how-to/ai-agent-identity/)
-- [Sign in via custom OIDC](/docs/how-to/custom-oidc-login/)
-- [Self-host a registrar](/docs/how-to/self-host/)
-- [Recover after a lost key](/docs/how-to/recover-lost-key/)
+To start with a key you hold, skip `register` and use `create`:
+
+```text {linenos=false}
+did-guardian create alice --registrar guardianspec.org
+```
+
+The CLI generates a key, saves it, signs the create operation, and submits it. The registrar never receives the private key.
+
+`create alice --domain guardianspec.org` builds the same operation offline and prints it as a draft. No registrar accepts the draft, because it has no registrar attestation ([REQ-7-7](/docs/did-guardian-spec-v1.0.0/#req-7-7)). Re-run with `--registrar` to publish it.
+
+## Next steps
+
+The [CLI README](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) lists every command. It covers `verify` to check a saved log offline against [Section 8](/docs/did-guardian-spec-v1.0.0/#8-verification), and `operation propose` and `operation sign` for operations that need more than one signer.
+
+The how-to guides in the sidebar each walk through one task from start to finish.
 
 
 ---
@@ -1196,72 +1241,203 @@ Each of these walks through one specific task, start to finish, with commands yo
 
 Canonical URL: https://guardianspec.org/docs/how-to/ai-agent-identity/
 
-In did:guardian, an AI agent gets its own identity, with its own key. A human (or a team) becomes that agent's guardian -- a did:guardian group with the power to recover the agent's identity if its key is compromised, and to shut it down when it's retired. A conformant registrar can also let that guardian act as the agent for things it can't approve alone; the reference registrar does this through [delegation-chain token exchange](/docs/registrar/#10-delegation-chain-tokens-token-exchange), a registrar-profile feature, not something the did:guardian method itself defines.
+This guide gives an AI agent a did:guardian identity and makes a human its guardian. The guardian can then recover the agent's identity or deactivate it.
 
-By default, the reference registrar holds both the agent's key and the human guardian's key, encrypted, and produces whichever proof a command needs on their behalf. Neither recovery nor shutdown requires the guardian to personally hold or see the agent's key. As long as the registrar holds both keys, it can also act as either party for anything either could authorize alone -- taking custody of a key (covered below, under "Make a human its guardian") is what changes that.
+## Background
 
-Commands below use [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) (`npm install -g @did-guardian/cli`); see the [registrar API doc](/docs/registrar/) for the plain HTTP underneath any of them.
+The agent and the human each have an identity. The human's identity is recorded as a guardian in the agent's log ([REQ-6-2](/docs/did-guardian-spec-v1.0.0/#req-6-2)). A guardian approves operations with its own key. It never needs the agent's key to recover the agent ([REQ-7-6](/docs/did-guardian-spec-v1.0.0/#req-7-6)).
 
-## Register the agent's identity
+Keys are either self-held or held by the registrar. The CLI works with both. With a registrar-held key, you log in and pass `--held`, and the registrar signs for the identity you are logged in as ([REQ-10-13](/docs/did-guardian-spec-v1.0.0/#req-10-13)). No other party can check that a registrar follows that rule.
+
+## What you need
+
+- Node.js 18 or later.
+- The `did-guardian` CLI, built from source:
+
+```text {linenos=false}
+git clone https://github.com/did-method-guardian/did-method-guardian.git
+cd did-method-guardian
+npm install
+npm run build --workspace=packages/lib
+npm run build --workspace=packages/cli
+alias did-guardian="node $PWD/packages/cli/dist/src/index.js"
+```
+
+- A registrar that accepts registration. The examples use `guardianspec.org`.
+
+The [registrar API doc](/docs/registrar/) describes the HTTP calls behind each command.
+
+## Option A: self-held keys
+
+### 1. Create the human's identity
+
+```text {linenos=false}
+did-guardian create priya --registrar guardianspec.org
+```
+
+```text {linenos=false}
+did:guardian:guardianspec.org:priya is live.
+Public key (Multikey): z...
+```
+
+The CLI saves the key under the label `guardianspec.org:priya`.
+
+### 2. Create the agent's identity with the human as guardian
+
+Run this on a machine that holds priya's key:
+
+```text {linenos=false}
+did-guardian create support-bot-7 --registrar guardianspec.org \
+  --guardian did:guardian:guardianspec.org:priya \
+  --guardian-key guardianspec.org:priya
+```
+
+```text {linenos=false}
+did:guardian:guardianspec.org:support-bot-7 is live.
+Public key (Multikey): z...
+Guardian: did:guardian:guardianspec.org:priya
+```
+
+The CLI records priya's `acceptWard` first. It then submits the agent's `create`, signed by both keys ([REQ-7-6](/docs/did-guardian-spec-v1.0.0/#req-7-6)). The guardian must have exactly one key. The CLI saves the agent's key under `guardianspec.org:support-bot-7`, as a file in `~/.config/did-guardian/keys/`. Move that file to the agent's host. Do not keep it with the human.
+
+If the agent's identity already exists without a guardian, add the guardian with both keys present:
+
+```text {linenos=false}
+did-guardian guardian add did:guardian:guardianspec.org:support-bot-7 did:guardian:guardianspec.org:priya \
+  --ward-key <agent key label> --guardian-key guardianspec.org:priya
+```
+
+## Option B: registrar-held keys
+
+### 1. Register both identities
 
 ```text {linenos=false}
 did-guardian register support-bot-7 --registrar guardianspec.org
+did-guardian register priya --registrar guardianspec.org
 ```
 
 ```text {linenos=false}
 Created did:guardian:guardianspec.org:support-bot-7
 
-Login secret (shown once -- save it now, there's no recovery path if you lose it):
+Login secret (shown once -- save it now):
 <secret>
 ```
 
-Store that secret with the agent's own operator, not with the human who's about to become its guardian -- the whole point of the next step is that the guardian shouldn't need it.
+Give the agent's login secret to the agent's operator. Give priya's login secret to priya.
 
-## Make a human its guardian
+### 2. Adopt the agent
 
-Adding a guardian is a signed operation on both sides -- the agent's own create carries no initial guardian, since establishing one needs that guardian's own signature, which a brand-new identity can't have collected yet. The human guardian needs a did:guardian identity too -- register one if they don't already have one:
-
-```text {linenos=false}
-did-guardian register priya --registrar guardianspec.org
-```
-
-Then log in as the human and accept the agent as a ward:
+Log in as the human and accept the agent as a ward:
 
 ```text {linenos=false}
 did-guardian login did:guardian:guardianspec.org:priya --login-secret <priya's secret>
 did-guardian guardian adopt did:guardian:guardianspec.org:support-bot-7
 ```
 
-That prints a pending id. Whoever controls the agent's own identity (its operator, holding the login secret from the step above) logs in as it and finishes the other half:
+The command prints a pending id. The agent's operator logs in as the agent and confirms:
 
 ```text {linenos=false}
 did-guardian login did:guardian:guardianspec.org:support-bot-7 --login-secret <agent's secret>
 did-guardian guardian confirm-adopt did:guardian:guardianspec.org:support-bot-7 <pending id>
 ```
 
-Nobody outside the registrar ever sees either private key -- but in this default held mode, the registrar itself still can, since it's the one producing both proofs: it can sign as the agent, or as the human guardian, for any operation either of them could authorize alone, including recovering or deactivating the agent without the human's own session ever being involved. Taking custody of a key (below) is what actually removes the registrar from that part of the trust model, not merely not seeing the key afterward.
+The CLI shows the guardian to be added and asks for confirmation. It then prints `Done -- did:guardian:guardianspec.org:support-bot-7 now has did:guardian:guardianspec.org:priya as a guardian.`
 
-**If you'd rather hold a key yourself** for one or both parties -- the agent, say, if you don't want the registrar able to sign on its behalf at all -- `did-guardian key take-custody <did>` ends the registrar's custody of that identity's key, and `did-guardian guardian add <agent-did> <guardian-did> --ward-key <label> --guardian-key <label>` signs and submits the same guardian relationship directly, once both parties hold keys locally. Doing this before the guardian relationship exists, as above, is safe -- but taking custody of a key that already guards something else (a human running more than one agent, say) breaks that other relationship's own standing the moment it succeeds, since it was recorded with the old key; see the [registrar doc](/docs/registrar/#2-self-contained-convenience-endpoints) for why, and the fix.
+Do not run `did-guardian key take-custody` on priya after this step. Her entry in the agent's log records her current key. A new key loses her standing until an `updateGuardian` re-seats the entry ([REQ-7-15](/docs/did-guardian-spec-v1.0.0/#req-7-15)).
 
-## What the guardian can do afterward
+With registrar-held keys, each identity signs through its login session. Pass `--held` to `guardian deactivate`, `guardian recover` and `operation sign`. The registrar signs with the key it holds for the identity you are logged in as ([REQ-10-13](/docs/did-guardian-spec-v1.0.0/#req-10-13)).
 
-**Recover it, if its key is lost or compromised.** A guardian-initiated `update`, signed with the guardian's key (never the agent's) -- see [Recover after a lost key](/docs/how-to/recover-lost-key/) for the exact steps; the same mechanics apply whether the ward is a person or an agent.
+## Option C: a platform creates agents for a human
 
-**Shut it down.**
+A platform with an OIDC client on the registrar can create agents that name a human as guardian in one request. The human first consents to the `create:managed-identity` scope at `/authorize`. The platform then calls `/register` with that access token:
 
 ```text {linenos=false}
-did-guardian guardian deactivate did:guardian:guardianspec.org:support-bot-7 did:guardian:guardianspec.org:priya --guardian-key <label> --submit
+curl -X POST https://guardianspec.org/register \
+  -H "Authorization: Bearer <priya's access token>" \
+  -H "content-type: application/json" \
+  -d '{"name": "support-bot-7"}'
 ```
 
-This works in one call whenever `policy.deactivation` lets a guardian approve alone (`by: "guardians"` or `"either"`, with `priya`'s own signature meeting `policy.deactivation.threshold`) -- the default policy (`by: "both"`) also needs the agent's own key, so with no change to policy this command reports what else is needed instead of succeeding; the generic multi-signer path (`did-guardian operation propose`/`operation sign`, [registrar API doc](/docs/registrar/) §3) collects whatever that turns out to be.
+```text {linenos=false}
+{"did": "did:guardian:guardianspec.org:support-bot-7", "login_secret": "...", "guardian": "did:guardian:guardianspec.org:priya"}
+```
 
-Either way this deactivates the agent's identity permanently -- its log stays public and readable, but no further operation on it is accepted. Registration always starts an identity on the default policy; if you want deactivation to need more than one guardian to agree, change `policy.deactivation` afterward with `setPolicy` (through the generic multi-signer path -- there's no dedicated command for it yet).
+The guardian is the token's `sub`. A token without the scope returns `403`. If priya's key is held by another registrar, the response carries `guardian_pending` in place of `guardian`. Finish that case with `guardian adopt` and `guardian confirm-adopt`. Both keys in this option are registrar-held. See [registrar doc §9](/docs/registrar/#9-managed-identity-api).
+
+priya deactivates or recovers these agents with the `--held` commands above. To stop the platform from creating more, priya selects **Revoke access** for its client on her `/account` page. This deletes her consent and the client's refresh tokens. Access tokens already issued stay valid until they expire, at most one hour.
+
+## Deactivate the agent
+
+Under the default policy, deactivation needs one of the agent's current keys and a majority of its guardians (`by: "both"`, [REQ-6-11](/docs/did-guardian-spec-v1.0.0/#req-6-11)).
+
+### With registrar-held keys
+
+Log in as the human and propose the deactivation:
+
+```text {linenos=false}
+did-guardian login did:guardian:guardianspec.org:priya --login-secret <priya's secret>
+did-guardian guardian deactivate did:guardian:guardianspec.org:support-bot-7 did:guardian:guardianspec.org:priya --held
+```
+
+Under `by: "both"`, the command prints a pending id. The agent's operator logs in as the agent and signs:
+
+```text {linenos=false}
+did-guardian login did:guardian:guardianspec.org:support-bot-7 --login-secret <agent's secret>
+did-guardian operation sign <pending id> --registrar guardianspec.org --held
+```
+
+Under `by: "guardians"`, the first command finalizes on its own.
+
+### With self-held keys
+
+Run this on a machine that holds both keys:
+
+```text {linenos=false}
+did-guardian guardian deactivate did:guardian:guardianspec.org:support-bot-7 did:guardian:guardianspec.org:priya \
+  --guardian-key guardianspec.org:priya --ward-key guardianspec.org:support-bot-7 --submit
+```
+
+The CLI asks you to confirm. It then prints the signed operation and `Submitted and accepted.` Without `--submit`, it prints the operation and submits nothing.
+
+For the human to deactivate the agent alone, set `policy.deactivation.by` to `"guardians"`. Use a `setPolicy` operation ([REQ-7-20](/docs/did-guardian-spec-v1.0.0/#req-7-20)), signed with the agent's key and approved by the guardians. There is no dedicated command for this. Write the operation to a file, propose it with the agent's key, and sign it with priya's key:
+
+```text {linenos=false}
+did-guardian operation propose did:guardian:guardianspec.org:support-bot-7 --file set-policy.json --key guardianspec.org:support-bot-7
+did-guardian operation sign <pending id> --registrar guardianspec.org --key guardianspec.org:priya
+```
+
+After that, priya deactivates with `--guardian-key` alone. Do not use `"either"` unless the agent may also deactivate itself ([Section 12](/docs/did-guardian-spec-v1.0.0/#12-security-considerations)).
+
+Deactivation is permanent. No operation can follow it ([REQ-8-1](/docs/did-guardian-spec-v1.0.0/#req-8-1)). The registrar accepts no further operations and keeps serving the log ([REQ-10-11](/docs/did-guardian-spec-v1.0.0/#req-10-11)). The DID document then contains only `@context` and `id` ([REQ-9-3](/docs/did-guardian-spec-v1.0.0/#req-9-3)).
+
+Deactivation ends the agent's sessions and refresh tokens on its registrar and invalidates its login secret. The registrar refuses to log in a deactivated identity or to issue or accept its tokens. A relying party that validates an access token without contacting the registrar accepts it until it expires, at most one hour later. To check immediately, resolve the agent's DID.
+
+## Recover the agent
+
+If the agent's key is lost or compromised, the guardian replaces it with an `update` approved per `policy.recovery`. The agent's old key is not needed. Follow [Recover after a lost key](/docs/how-to/recover-lost-key/).
+
+## Let the guardian act as the agent at a relying party
+
+When the registrar holds the agent's key, a guardian can get an access token for the agent through token exchange ([registrar doc §10](/docs/registrar/#10-delegation-chain-tokens-token-exchange)):
+
+```text {linenos=false}
+POST /token
+{
+  "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+  "subject_token": "<priya's access token>",
+  "resource": "did:guardian:guardianspec.org:support-bot-7",
+  "scope": "openid",
+  "client_id": "...", "client_secret": "..."
+}
+```
+
+The registrar checks that priya is a guardian with standing. The issued token has `sub` set to the agent and `act.sub` set to priya. It expires in one hour and has no refresh token. Its scope defaults to `openid`. It must be a subset of the subject token's scope. A token that acts as another identity never carries `create:managed-identity`. The token does not authorize operations on the agent's log.
 
 ## Short-lived agents
 
-A long-lived guardian managing a fleet of agents that come and go doesn't need a human name for each one -- a generated name like `"agent-$(openssl rand -hex 3)"` (or any generator producing a valid one) works fine. Each agent still needs its own `guardian add`/`guardian adopt`-`confirm-adopt` to establish the fleet's own guardian -- there's no way to name a guardian directly at creation.
+Give each agent a generated name, for example `agent-$(openssl rand -hex 3)`. A name is 3 to 32 lowercase letters, digits and hyphens. Create each agent with its guardian, using Option A or Option C. Deactivate each agent separately. There is no bulk operation ([REQ-7-2](/docs/did-guardian-spec-v1.0.0/#req-7-2)).
 
-Retiring one is the same `deactivate` described above, approved by the guardian. There's no bulk-retirement operation, each agent is deactivated individually. Names are never reused ([REQ-10-12](/docs/did-guardian-spec-v1.0.0/#req-10-12)) and logs are never deleted ([REQ-10-11](/docs/did-guardian-spec-v1.0.0/#req-10-11)), so a retired agent's full history stays resolvable forever, even deactivated -- a guardian's historical keys have to stay verifiable for as long as anything it ever signed might need checking, which means nothing it guarded can be deleted out from under that either. Running many short-lived agents through one registrar does mean that registrar's storage grows without bound; that's the cost of this design, not a bug to work around.
+A registrar never reuses a name ([REQ-10-12](/docs/did-guardian-spec-v1.0.0/#req-10-12)). It never removes an accepted operation ([REQ-10-11](/docs/did-guardian-spec-v1.0.0/#req-10-11)). A retired agent's log stays resolvable.
 
 
 ---
@@ -1270,13 +1446,29 @@ Retiring one is the same `deactivate` described above, approved by the guardian.
 
 Canonical URL: https://guardianspec.org/docs/how-to/custom-oidc-login/
 
-The reference registrar runs as a standard OpenID Connect provider -- a registrar-profile feature, not something every conformant registrar has to offer. A relying party that accepts a custom or generic OIDC identity provider -- Tailscale, Grafana, and many self-hosted tools all have an option like this -- works against it the same way it would against any other provider.
+The reference registrar is an OpenID Connect provider. Any relying party that supports a custom OIDC provider with PKCE can use it to sign people in with a did:guardian identity. The examples use guardianspec.org. Replace it with your registrar's domain.
 
-## Register an OAuth client
+**Background.** The OIDC provider is a feature of the reference registrar, not of the did:guardian method. Another conformant registrar may not offer it. See the [registrar API](/docs/registrar/#5-login--oidc) for the full surface.
 
-Dynamic client registration ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)) needs no prior account on the registrar:
+## What you need
 
-```text {linenos=false}
+- A relying party that supports the authorization code flow, PKCE with `S256`, and ES256-signed ID tokens.
+- The relying party's callback URL.
+- A did:guardian identity on the registrar, with its login secret.
+
+## 1. Check the provider
+
+```bash {linenos=false}
+curl https://guardianspec.org/.well-known/openid-configuration
+```
+
+The issuer is `https://guardianspec.org`. The response lists `"code_challenge_methods_supported": ["S256"]` and `"scopes_supported": ["openid", "email", "create:managed-identity"]`.
+
+## 2. Register an OAuth client
+
+Client registration follows [RFC 7591](https://www.rfc-editor.org/rfc/rfc7591) and needs no account.
+
+```bash {linenos=false}
 curl -X POST https://guardianspec.org/oauth/register-client \
   -H "Content-Type: application/json" \
   -d '{"redirect_uris": ["https://your-app.example.com/oauth/callback"], "client_name": "My App"}'
@@ -1285,28 +1477,77 @@ curl -X POST https://guardianspec.org/oauth/register-client \
 ```json {linenos=false}
 {
   "client_id": "...",
-  "client_secret": "...",
+  "client_id_issued_at": 1796043229,
   "redirect_uris": ["https://your-app.example.com/oauth/callback"],
   "client_name": "My App",
   "token_endpoint_auth_method": "client_secret_basic",
   "registration_access_token": "...",
-  "registration_client_uri": "https://guardianspec.org/oauth/register-client/..."
+  "registration_client_uri": "https://guardianspec.org/oauth/register-client/...",
+  "client_secret": "..."
 }
 ```
 
-Use `client_id` and `client_secret` wherever the relying party asks for them. The issuer is the registrar's domain (`https://guardianspec.org`); its discovery document is at the standard `/.well-known/openid-configuration` path.
+Save `client_secret` and `registration_access_token`. Each is shown once.
 
-## Prompt behavior
+For a mobile app or single-page app with no server, add `"token_endpoint_auth_method": "none"` to the request. The response then has no `client_secret`, and the client authenticates with PKCE alone.
 
-This registrar doesn't read the `prompt` parameter at all -- if the relying party's own setup screen asks which values to request, leave it unset or pick whichever it's happy with; none of them change what actually happens here. The flow it runs is always the same: show the login form if there's no existing `gw_session`, then show the consent page unless this client already has a recorded decision for the scope being requested.
+To read the registration later, send `GET` to `registration_client_uri` with `Authorization: Bearer <registration_access_token>`.
 
-## Signing in as the root identity
+## 3. Configure the relying party
 
-Some relying parties force a `name@domain` shape on their login field and never give a way to type a bare domain. If you're signing in as a registrar's bare-domain root identity rather than a named ward, `_@<your-domain>` is the one form that still gets through a form like that -- `_` is root's reserved local part everywhere a named ward would use its name.
+| Setting | Value |
+|---|---|
+| Issuer or discovery URL | `https://guardianspec.org` |
+| Client ID | `client_id` |
+| Client secret | `client_secret`, or none for a public client |
+| Token endpoint auth | `client_secret_basic` or `client_secret_post` |
+| Scopes | `openid email` |
+| PKCE | On, `S256` |
 
-## If the relying party validates claims strictly
+The `redirect_uri` the relying party sends must match a registered URI exactly.
 
-A registrar's `id_token`/`userinfo` claims stay minimal and privacy-preserving: `email` (when the ward has verified forwarding set up) always asserts the ward's canonical Guardian-ID-based address, never wherever that mail actually forwards to. If a relying party's validation expects something a registrar doesn't assert by default, check the [registrar API doc](/docs/registrar/)'s section on `/userinfo` and the id_token for exactly what's included.
+## 4. Sign in
+
+The relying party sends you to the registrar's login form. Enter your identity's name and login secret. The name field accepts `alice` or `alice@guardianspec.org`. If the relying party passes `login_hint`, the field is filled in for you.
+
+To sign in as the registrar's root identity, enter `_@guardianspec.org`. Bare `_` and `@guardianspec.org` also work where the form allows them.
+
+On first sign-in, approve the consent screen. The registrar remembers an approval for each client and identity. It asks again only when the client requests a scope that wasn't approved before.
+
+## Result
+
+The token response contains an `id_token`, an `access_token`, and a `refresh_token`. ID and access tokens expire after 1 hour. Refresh tokens expire after 30 days and rotate on each use.
+
+| Claim | Where | Value |
+|---|---|---|
+| `iss` | ID token, access token | `https://guardianspec.org` |
+| `sub` | ID token, access token, `/userinfo` | The identity's DID, for example `did:guardian:guardianspec.org:alice` |
+| `aud` | ID token, access token | The `client_id` |
+| `email`, `email_verified` | ID token, `/userinfo` | `alice@guardianspec.org`. Present only with the `email` scope and a verified forwarding address. |
+| `name` | `/userinfo` only | The identity's name. The root identity returns the registrar domain. |
+
+`email` is always the identity's address on the registrar's domain. It never reveals where mail is forwarded. The `profile` scope adds no claims.
+
+## Validate tokens
+
+- Verify the signature with the keys at `https://guardianspec.org/.well-known/jwks.json`. The algorithm is ES256.
+- Check that `iss` is the issuer and `aud` is your `client_id`. If you sent a `resource` parameter at `/authorize`, `aud` is that resource instead.
+- Send only the `access_token` as a bearer token. Access tokens carry `"typ": "access"`. The registrar's endpoints reject an ID token.
+
+## Troubleshooting
+
+- **`code_challenge is required`.** Turn on PKCE with `S256` in the relying party.
+- **`redirect_uri not registered for this client`.** Register the exact callback URL.
+- **No `email` claim.** Request the `email` scope, and set up and verify email forwarding for the identity on the account dashboard.
+- **The relying party expects an email as the subject.** `sub` is always the DID. Map users by `email`, or invite the identity by hand in the relying party.
+- **Signed in as the wrong identity.** Sign out at `/account`, or have the relying party send `login_hint`. The registrar shows the login form when the hint doesn't match the current session.
+- **`prompt` has no effect.** The registrar ignores the `prompt` parameter.
+
+## Next steps
+
+- Let one identity act as another it guards with [token exchange](/docs/registrar/#10-delegation-chain-tokens-token-exchange).
+- Create identities from your app with the [Managed Identity API](/docs/registrar/#9-managed-identity-api).
+- Run your own provider: [Self-host a registrar](/docs/how-to/self-host/).
 
 
 ---
@@ -1315,37 +1556,153 @@ A registrar's `id_token`/`userinfo` claims stay minimal and privacy-preserving: 
 
 Canonical URL: https://guardianspec.org/docs/how-to/recover-lost-key/
 
-Two separate cases share the name "recovery," and need different things.
+This guide replaces the key of a ward that has lost every key it held. The ward's guardians approve an `update` that installs a new key. The lost key is not needed.
 
-**A backup key.** An identity can hold up to 8 keys at once ([REQ-6-1](/docs/did-guardian-spec-v1.0.0/#req-6-1)). If `alice` still holds even one of hers, that one key alone can sign an `update` installing a fresh one -- no guardian needed at all. This is the simplest case, and worth setting up ahead of time: a second key, kept somewhere separate from the first, turns "lost a key" into an ordinary self-service rotation.
+## Background
 
-**Guardian-approved recovery**, this page's main topic: if `alice` has lost every key she held, enough of her guardians (meeting whatever `policy.recovery` sets, `majority` by default) can issue her a fresh one instead. The old key is never needed, and never recovered -- it's replaced. Without a backup key of her own and without a guardian, there's genuinely nothing that can help: did:guardian uses guardianship for this, deliberately, rather than `did:plc`'s ordered recovery-key list -- set one up (see below) before this happens, not after.
+An `update` needs a proof from every key it installs, and either one current key or guardians per `policy.recovery` ([REQ-7-6](/docs/did-guardian-spec-v1.0.0/#req-7-6)). If the ward still holds one of its keys, that key approves the `update` and no guardian is needed. An identity can list up to 8 keys ([REQ-6-1](/docs/did-guardian-spec-v1.0.0/#req-6-1)), so a second key kept apart from the first turns a lost key into an ordinary rotation. If the ward holds no key and has no guardian, nothing can recover it.
 
-A held ward is a related but different case: the registrar still custodies the key behind it, so what's usually actually "lost" is just your own login credential, not the key itself -- ordinarily an account-recovery problem (see [self-host](/docs/how-to/self-host/)'s own login flow), separate from this page's own guardian-signed `update`. But the two meet when a held ward's login credential is lost badly enough that the guardians have to recover it the same way as any other identity: the registrar then reissues a fresh login secret automatically as part of accepting that `update`, since the old one is invalidated in the same step (see "After recovering," below) and there'd otherwise be no way back in at all.
+`policy.recovery` defaults to `"majority"` ([REQ-6-11](/docs/did-guardian-spec-v1.0.0/#req-6-11)). With two or more guardians, any setting other than `"any"` needs at least two approvals ([REQ-6-8](/docs/did-guardian-spec-v1.0.0/#req-6-8)).
 
-A did:guardian guardian doesn't have to be a separate person -- [REQ-6-2](/docs/did-guardian-spec-v1.0.0/#req-6-2) makes a guardian an identity, which `alice` herself can control: a cold-storage identity (a key generated once, kept offline, and never used for anything else) named as `alice`'s own guardian covers the case where there's no one else to name, with no second party involved. Set one up while `alice` still holds a key herself -- `did-guardian create <name> --registrar <domain>` builds the cold-storage identity with its own self-held key (never `register`, which generates a registrar-held one, the opposite of what a cold-storage guardian needs), then add it as a guardian ([`guardian add`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli), if both keys are self-held).
+## Before you need it: name a guardian
 
-## The recovery itself
+A guardian is an identity named in the ward's `guardians` ([Section 3](/docs/did-guardian-spec-v1.0.0/#3-terminology)). It can be an identity you control yourself, such as one whose key you keep offline and use for nothing else.
 
-```text {linenos=false}
-did-guardian guardian recover did:guardian:example.com:alice did:guardian:example.com:bob --guardian-key bob --submit
-```
+1. Create the guardian with a self-held key:
 
-This `guardian recover` command needs `bob` (the guardian) to hold a key [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) can sign with directly. With `--submit`, it sends the operation immediately and reports whether `alice`'s own `policy.recovery` was satisfied by bob's approval alone; without it, the command only prints what it built.
+   ```text {linenos=false}
+   did-guardian create alice-cold --registrar example.com
+   ```
 
-If bob's own key is still held by a registrar rather than local, don't run `key take-custody` to work around that -- bob's existing entry in `alice`'s own `guardians` list names bob's key as the registrar still custodies it, and taking custody changes that key out from under it, costing bob his standing to approve anything for `alice` at all (it would need its own `updateGuardian` to re-seat, which a sole, registrar-held guardian has no way to produce either). Use `did-guardian operation propose`/`did-guardian operation sign` instead: propose the operation, then have bob log in and approve the pending operation through his own account dashboard, where the registrar signs with the key it already holds for him, once he's reviewed and confirmed exactly what it's for. The same path covers more than one required guardian too, each signing in turn against the same pending id.
+   Do not use `register` for this. `register` creates an identity whose key the registrar holds.
 
-A fresh key is generated and saved automatically (as `<ward-did>-recovered`); pass `--new-key <label>` to install one you already hold instead.
+2. Add it as the ward's guardian. If the ward has a self-held key and no guardians yet:
 
-## If the lost key was already used by whoever took it
+   ```text {linenos=false}
+   did-guardian guardian add did:guardian:example.com:alice did:guardian:example.com:alice-cold --ward-key <alice-key-label> --guardian-key example.com:alice-cold
+   ```
 
-A key that's lost to theft, not just misplaced, might already have been used to rotate the identity before a guardian ever gets involved. There's no way to undo that rotation -- an accepted operation is permanent, by design, so there's nothing for a guardian to point at and roll back. The same guardian-signed `update` above still works, and still replaces the compromised key; it just adds a new operation on top of the compromised one rather than erasing it. The compromised rotation stays visible in the identity's own history, for anyone who resolves it to see.
+   You can also name the guardian when you create the ward, with `create alice --registrar example.com --guardian <did> --guardian-key <label>`. A ward whose key the registrar holds adds a guardian with `guardian adopt` and `guardian confirm-adopt`. Both steps need a login session, so that guardian must also have a registrar-held key.
+
+## What you need
+
+- The ward's DID, for example `did:guardian:example.com:alice`.
+- Enough guardians to meet the ward's `policy.recovery`.
+- For each guardian, either its key saved locally or its login secret on the ward's registrar.
+
+## Recover with one guardian key
+
+Use this when one approval is enough: the ward has one guardian, or its `policy.recovery` is `"any"`. The guardian's key must be saved locally.
+
+1. Preview the operation:
+
+   ```text {linenos=false}
+   did-guardian guardian recover did:guardian:example.com:alice did:guardian:example.com:bob --guardian-key bob
+   ```
+
+   The command prints the signed `update` and does not submit it. The new key in a preview is a throwaway and is not saved.
+
+2. Submit it:
+
+   ```text {linenos=false}
+   did-guardian guardian recover did:guardian:example.com:alice did:guardian:example.com:bob --guardian-key bob --submit
+   ```
+
+   The command generates a new key and saves it on your machine as `<ward-did>-recovered-<timestamp>`. It prints the label and the public key. To install a key you already hold, pass `--new-key <label>`.
+
+3. Check the result. The command prints `Submitted and accepted.` If it prints `Rejected:` and exits with status 1, the policy needs more approvals. Follow [Recover a self-held ward with several guardians](#recover-a-self-held-ward-with-several-guardians).
+
+4. Give the new key to the ward over a secure channel. It is now the ward's only key.
+
+## Recover a ward whose key the registrar holds
+
+Use this when the registrar holds the ward's key. The registrar generates the ward's new key and keeps holding it, so the ward keeps its account ([REQ-10-13](/docs/did-guardian-spec-v1.0.0/#req-10-13)). Each guardian signs through its own login session.
+
+1. Log in as a guardian:
+
+   ```text {linenos=false}
+   did-guardian login did:guardian:example.com:bob --login-secret <bob's secret>
+   ```
+
+2. Start the recovery:
+
+   ```text {linenos=false}
+   did-guardian guardian recover did:guardian:example.com:alice did:guardian:example.com:bob --held
+   ```
+
+   If this one approval meets `policy.recovery`, the command prints:
+
+   ```text {linenos=false}
+   Finalized -- did:guardian:example.com:alice has a new, registrar-generated key.
+
+   New login secret for did:guardian:example.com:alice (shown once -- copy it now and pass it to the owner out of band):
+   <secret>
+   ```
+
+   Otherwise it prints a pending id. A ward has at most one open recovery of this kind. Starting a new one replaces the old one.
+
+3. Have each other required guardian log in as itself and sign:
+
+   ```text {linenos=false}
+   did-guardian login did:guardian:example.com:carol --login-secret <carol's secret>
+   did-guardian operation sign <pending-id> --registrar example.com --held
+   ```
+
+   A guardian with a local key signs with `--key <label>` instead of `--held`. The command checks the proposal against the ward's log, shows the operation, and asks for confirmation. The guardian whose signature completes the recovery receives the new login secret.
+
+4. Pass the new login secret to the ward over a secure channel.
+
+## Recover a self-held ward with several guardians
+
+Use this when the ward held its own key and the policy needs more than one approval, or when a guardian's key is held by a registrar. Do not run `key take-custody` on a guardian to get a local key. Taking custody replaces the guardian's key, and the ward's entry still names the old one, so the registrar rejects that guardian's approvals until the entry is updated ([Section 12](/docs/did-guardian-spec-v1.0.0/#12-security-considerations)).
+
+1. Generate the new key for the ward:
+
+   ```text {linenos=false}
+   did-guardian key generate alice-recovered
+   ```
+
+2. Write the `update` to a file, without `proof`. Set `keys` to the new public key. Copy `services` and `alsoKnownAs` from the ward's current state. Set `prev` to the hash of the last operation in the ward's log. If any guardian holds a local key, the preview from [Recover with one guardian key](#recover-with-one-guardian-key) prints this body: run it with `--new-key alice-recovered` and remove `proof`.
+
+   ```json
+   {
+     "type": "update",
+     "keys": ["<new public key>"],
+     "services": [],
+     "alsoKnownAs": [],
+     "prev": "<hash of the last operation>"
+   }
+   ```
+
+3. Propose it, signed by the new key:
+
+   ```text {linenos=false}
+   did-guardian operation propose did:guardian:example.com:alice --file update.json --key alice-recovered
+   ```
+
+   The command prints a pending id. The proposal expires after 7 days.
+
+4. Have each guardian sign. A guardian with a local key runs `did-guardian operation sign <pending-id> --registrar example.com --key bob`. A guardian whose key the registrar holds logs in and runs the same command with `--held` in place of `--key bob`.
+
+5. When enough guardians have signed, the registrar accepts the operation, and the CLI prints `Finalized and accepted.` To check progress, run `did-guardian operation status <pending-id> --registrar example.com`.
+
+6. Give the `alice-recovered` key to the ward over a secure channel.
+
+## Login sessions after a recovery
+
+Accepting an `update` that changes `keys` ends every session of the ward on its registrar and invalidates its login secret. If the registrar holds the ward's key, it issues a new login secret in the same step and returns it once, to the request that completed the operation. The CLI prints it. When the ward next logs in, the account dashboard asks it to set a password, and the issued secret stops working once it does.
+
+## If the key was stolen
+
+Whoever holds a stolen key can act as the identity until the guardians replace the key ([Section 12](/docs/did-guardian-spec-v1.0.0/#12-security-considerations)). Operations already accepted stay in the log and cannot be undone.
+
+The registrar accepts one operation for each `prev` ([REQ-10-8](/docs/did-guardian-spec-v1.0.0/#req-10-8)). The holder of the stolen key can keep submitting operations, so a recovery prepared against an older `prev` is rejected. If that happens, prepare the recovery again against the current log and collect the approvals again. This delays recovery for as long as the holder keeps submitting.
 
 ## After recovering
 
-The ward's guardian set is untouched by this -- `update` only ever replaces keys, never guardianship. Nothing else needs to change.
-
-Accepting the `update` also revokes the ward's own sessions and login secret, if it has either -- a stolen key and a stolen login secret are unrelated credentials, so recovering from one must not leave the other still working. For a held ward specifically, if this `update` was accepted on guardian approval rather than any key of the ward's own (the actual recovery case this page is about, not a self-service rotation), the registrar issues a brand-new login secret in the same step and returns it once, in the response to whichever request just finalized the operation -- that's the guardian's own authenticated request (the account dashboard's "sign" action, or `operation sign`'s own response, whichever bob used above), not the ward's. Pass it to the ward out of band; its own account dashboard prompts it to set a password of its own the next time it logs in, and the generated one stops working the moment it does.
+- The ward's guardians, successor and policy do not change. `guardian recover` copies `services` and `alsoKnownAs` forward unchanged ([REQ-7-11](/docs/did-guardian-spec-v1.0.0/#req-7-11)).
+- Confirm the result with `did-guardian resolve did:guardian:example.com:alice`.
+- Add a second key or a second guardian so the next lost key needs less help.
 
 
 ---
@@ -1354,47 +1711,174 @@ Accepting the `update` also revokes the ward's own sessions and login secret, if
 
 Canonical URL: https://guardianspec.org/docs/how-to/self-host/
 
-`packages/server` is a self-hostable registrar: `packages/lib` plus an HTTP surface, an OIDC/OAuth2.1 identity provider, an account dashboard, an admin console, and an agent-identity API. This project's public registrar, guardianspec.org, is exactly this code, deployed to Cloudflare Workers.
+This guide deploys `packages/server`, the reference registrar, to Cloudflare Workers on your own domain. The registrar serves the did:guardian resources, an OpenID Connect provider, an account dashboard, an admin console, and the Managed Identity API. guardianspec.org runs the same code.
 
-## Deploy
+## What you need
+
+- A Cloudflare account with Workers and D1.
+- A domain whose DNS is on Cloudflare. Every identity you create is `did:guardian:<your-domain>:<name>`. You can't change the domain later.
+- Node.js and npm.
+
+## 1. Clone and build
+
+The registrar imports `@did-guardian/lib`. Build the lib before you deploy.
 
 ```bash {linenos=false}
 git clone https://github.com/did-method-guardian/did-method-guardian
-cd did-method-guardian/packages/server
+cd did-method-guardian
 npm install
-
-# Create a D1 database, then fill its id into wrangler.jsonc's
-# "database_id" (it ships as a placeholder, "REPLACE_ME").
-npx wrangler d1 create guardian-server
-
-npx wrangler d1 migrations apply guardian-server --remote
-
-# AES-GCM key, base64, 32 bytes -- encrypts custodied private keys at rest.
-npx wrangler secret put KEY_ENCRYPTION_KEY
-
-# Set REGISTRAR_DOMAIN in wrangler.jsonc's "vars" to your domain,
-# then deploy.
-npx wrangler deploy
+npm run build
+cd packages/server
+npx wrangler login
 ```
 
-That's a working registrar: anyone can `POST /register` and create an identity, OIDC endpoints are live, resolution works. A few things are opt-in from there, each documented inline in `wrangler.jsonc`'s comments:
-
-- **Rate limiting** on `/register` and `/guardian-login` (a KV namespace -- without it, these endpoints simply have no rate limiting, rather than failing).
-- **Outbound email** for forwarding and verification, either Cloudflare's native Email Sending binding or an external provider (MailChannels, Resend) via `EMAIL_PROVIDER` and an API key secret.
-- **Federated trust** (`FEDERATED_TRUSTED_ISSUERS`) if you want this registrar to also accept another registrar's access tokens at bearer-token-gated endpoints.
-
-## The bare-domain root identity
-
-Every deployment has one identity with no name at all -- `did:guardian:<your-domain>`, created the first time anything else registers (never by a resolution, which only ever reads). It attests every other identity's own create operation and, once given a login credential, is a fully usable identity like any other.
+## 2. Create the database
 
 ```bash {linenos=false}
+npx wrangler d1 create guardian-server
+```
+
+Copy the printed `database_id` into `d1_databases[0].database_id` in `wrangler.jsonc`. It replaces `REPLACE_ME`.
+
+Apply the migrations:
+
+```bash {linenos=false}
+npx wrangler d1 migrations apply guardian-server --remote
+```
+
+Wrangler lists one migration, `0001_initial.sql`, and asks you to confirm.
+
+## 3. Set your domain
+
+In `wrangler.jsonc`, change `vars.REGISTRAR_DOMAIN` from `guardianspec.org` to your domain:
+
+```jsonc {linenos=false}
+"vars": {
+  "REGISTRAR_DOMAIN": "acme.com"
+}
+```
+
+Do this before anyone registers. The registrar's DIDs, OIDC issuer and URLs all derive from this value.
+
+## 4. Route the Worker to your domain
+
+`wrangler.jsonc` ships with no routes. Add one.
+
+If the registrar has the whole hostname to itself, use a custom domain:
+
+```jsonc {linenos=false}
+"routes": [
+  { "pattern": "acme.com", "custom_domain": true }
+]
+```
+
+If the hostname also serves another site, route only the registrar's paths. End every pattern with `*`.
+
+```jsonc {linenos=false}
+"routes": [
+  { "pattern": "acme.com/.well-known/guardian/*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/.well-known/openid-configuration*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/.well-known/jwks.json*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/.well-known/oauth-protected-resource*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/.well-known/agent-card.json*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/.well-known/webfinger*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/register*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/verify-email*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/authorize*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/token*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/userinfo*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/revoke*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/oauth/*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/api/me/pending-signatures*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/guardian-login*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/guardian-logout*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/relay-sign*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/account*", "zone_name": "acme.com" },
+  { "pattern": "acme.com/admin*", "zone_name": "acme.com" }
+]
+```
+
+## 5. Deploy and set secrets
+
+```bash {linenos=false}
+npx wrangler deploy
+npx wrangler secret put KEY_ENCRYPTION_KEY
 npx wrangler secret put ROOT_WARD_LOGIN_SECRET
 ```
 
-Sign in with the name field left as `_`, your bare domain, `@your-domain`, or `_@your-domain` -- all four mean the same thing. There's no self-service recovery path for this one credential if you lose it; see [README.md](https://github.com/did-method-guardian/did-method-guardian/blob/main/README.md#self-hosting-the-bare-domain-root-identity) for the direct-database reset procedure.
+For `KEY_ENCRYPTION_KEY`, enter 32 random bytes in base64. Generate them with `openssl rand -base64 32`. The registrar uses this key to encrypt every held key and the OIDC signing key. Store it safely and never change it. A changed key makes all of that data unreadable.
 
-## Open vs. closed registration
+For `ROOT_WARD_LOGIN_SECRET`, enter a password for the root identity. Set it before the first registration. See [The root identity](#the-root-identity).
 
-**Open** (the default, and how guardianspec.org runs): anyone can register. **Closed** (`REGISTRATION_MODE: "closed"` in `wrangler.jsonc`'s `vars`): public self-service is blocked, and the root identity creates accounts for specific people or agents instead, through the admin console (`/admin`, `/admin/create-account`) -- available on every deployment regardless of this setting, gated to a session authenticated as the root identity. This is the shape for an operator who controls the whole domain -- personally, or as a business -- and wants named accounts for their team or the agents they run, without an open door to the public.
+You don't need to set `OIDC_SIGNING_KEY`. The registrar generates its OIDC signing key on first use and stores it encrypted in D1.
 
-Full environment-variable reference: [`packages/server/src/env.ts`](https://github.com/did-method-guardian/did-method-guardian/blob/main/packages/server/src/env.ts).
+## 6. Check the deployment
+
+```bash {linenos=false}
+curl https://acme.com/.well-known/openid-configuration
+```
+
+The response names `"issuer": "https://acme.com"`.
+
+Register your first identity:
+
+```bash {linenos=false}
+curl -X POST https://acme.com/register \
+  -H "Content-Type: application/json" \
+  -d '{"name": "alice"}'
+```
+
+```json {linenos=false}
+{"did":"did:guardian:acme.com:alice","login_secret":"<secret>"}
+```
+
+Save the login secret. It is shown once. Add `"password": "..."` to the body to choose your own instead.
+
+The first registration also creates the root identity. Resolve it:
+
+```bash {linenos=false}
+curl https://acme.com/.well-known/guardian/_
+```
+
+## The root identity
+
+Each registrar has one root identity with no name: `did:guardian:<your-domain>`. The registrar creates it on the first accepted `create`, never on a read ([REQ-10-10](/docs/did-guardian-spec-v1.0.0/#req-10-10), [REQ-10-2](/docs/did-guardian-spec-v1.0.0/#req-10-2)). It signs the attestation in every other identity's `create`.
+
+The registrar stores `ROOT_WARD_LOGIN_SECRET` when it creates the root identity. If you set the secret after the first registration, it takes effect at the next registration on this registrar.
+
+To sign in as root, enter any of these in the name field: `_`, `acme.com`, `@acme.com`, or `_@acme.com`. Use `_@acme.com` on forms that require a `name@domain` shape.
+
+The root login secret has no self-service recovery. To reset it, follow the database procedure in the [README](https://github.com/did-method-guardian/did-method-guardian/blob/main/README.md#self-hosting-the-bare-domain-root-identity).
+
+To bring your own root key pair, set both `ROOT_WARD_PUBLIC_KEY` and `ROOT_WARD_PRIVATE_KEY` as secrets before the first registration.
+
+## Close public registration
+
+By default anyone can `POST /register`. To allow only accounts you create, set this in `vars`:
+
+```jsonc {linenos=false}
+"REGISTRATION_MODE": "closed"
+```
+
+Closed mode refuses anonymous creates. A request that carries a Managed Identity API access token with the `create:managed-identity` scope still works.
+
+A closed registrar can't create its root identity on its own. Bootstrap it in this order:
+
+1. Deploy with registration open and `ROOT_WARD_LOGIN_SECRET` set.
+2. Register one named identity. Choose a name you'll keep, since names are never reused.
+3. Set `REGISTRATION_MODE` to `"closed"` and run `npx wrangler deploy` again.
+
+Then sign in as root at `https://acme.com/admin`. Create accounts at `/admin/create-account`, and manage OAuth clients at `/admin/apps`.
+
+## Optional settings
+
+Each setting is described in the comments in `wrangler.jsonc` and in [`env.ts`](https://github.com/did-method-guardian/did-method-guardian/blob/main/packages/server/src/env.ts).
+
+- **Rate limiting.** Run `npx wrangler kv namespace create guardian-rate-limit`. Put the id in the commented `RATE_LIMIT_KV` block and uncomment it. Without it, `/register`, `/guardian-login` and submitted creates have no rate limit.
+- **Email.** Set `EMAIL_PROVIDER` to `cloudflare-native`, `mailchannels` or `resend`. For `cloudflare-native`, also uncomment the `send_email` binding. For the others, set `MAILCHANNELS_API_KEY` or `RESEND_API_KEY` as a secret. Inbound forwarding needs Cloudflare Email Routing. See [section 5 of the server README](https://github.com/did-method-guardian/did-method-guardian/blob/main/packages/server/README.md#5-email-proxying-optional).
+- **Federated trust.** Set `FEDERATED_TRUSTED_ISSUERS` to a comma-separated list of registrar hostnames, for example `"other-registrar.example"`. This registrar then accepts their access tokens at `/userinfo`, `POST /register` and token exchange. A token is accepted only when its `sub` is an identity on the issuing registrar's domain.
+
+## Next steps
+
+- [Sign in via custom OIDC](/docs/how-to/custom-oidc-login/) with your new registrar.
+- Read the [registrar API](/docs/registrar/) for every endpoint.

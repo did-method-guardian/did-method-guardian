@@ -465,7 +465,7 @@ test("REQ-10-4: a rejected operation gets HTTP 400 with an error message", async
   assert.equal(typeof body.error, "string");
 });
 
-test("F4: setting up email forwarding writes to the DB without hitting the dropped wards FK (migration 0014)", async () => {
+test("setting up email forwarding writes to the DB (email_forwarding references names, not a dropped table)", async () => {
   const name = uniqueName("dana");
   const { loginSecret } = await registerHeld(name);
   const cookie = await loginAs(name, loginSecret);
@@ -476,7 +476,7 @@ test("F4: setting up email forwarding writes to the DB without hitting the dropp
     redirect: "manual",
     body: new URLSearchParams({ forward_to: "dana@example.com" }),
   });
-  // Before migration 0014, the INSERT itself threw (D1_ERROR: no such
+  // An earlier schema made this INSERT throw (D1_ERROR: no such
   // table: main.wards), surfacing as a 500 regardless of whether an
   // email provider is configured. This test's own environment has none
   // configured, so success here is the redirect-with-a-message path

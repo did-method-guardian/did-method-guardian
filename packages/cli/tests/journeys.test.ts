@@ -471,3 +471,110 @@ test("journey: a deactivated identity is refused at CLI login too, not only at t
   const loginAgain = await cli(["login", did, "--login-secret", secret]);
   assert.notEqual(loginAgain.exitCode, 0, "a deactivated identity's own login must fail from the CLI, same as it does over raw HTTP (packages/server/tests/http-endpoints.test.ts's own item 1 coverage)");
 });
+
+test("journey: recover a self-held ward via operation propose + sign (recover-lost-key, several-guardians path)", async () => {
+  // The guide's multi-signer path: generate the new key, write the
+  // update to a file, propose it signed by the new key, have each
+  // guardian sign, check status in between.
+  const guardianName = uniqueName("jmsg");
+  const wardName = uniqueName("jmsw");
+  const guardianDid = `did:guardian:${DOMAIN}:${guardianName}`;
+  const wardDid = `did:guardian:${DOMAIN}:${wardName}`;
+
+  await cli(["key", "generate", "jmsg-key"]);
+  await cli(["create", guardianName, "--registrar", DOMAIN, "--key", "jmsg-key"]);
+  await cli(["key", "generate", "jmsw-key"]);
+  await cli(["create", wardName, "--registrar", DOMAIN, "--key", "jmsw-key", "--guardian", guardianDid, "--guardian-key", "jmsg-key"]);
+
+  const gen = await cli(["key", "generate", "alice-recovered"]);
+  const newPub = /Public key \(Multikey\): (\S+)/.exec(gen.stdout)![1];
+
+  const { operationHash } = await import("@did-guardian/lib");
+  const log = (await (await fetch(`https://${DOMAIN}/.well-known/guardian/${wardName}/log`)).json()) as Operation[];
+  const prev = await operationHash(log[log.length - 1]);
+  const updateFile = path.join(configDir, "update.json");
+  writeFileSync(updateFile, JSON.stringify({ type: "update", keys: [newPub], services: [], alsoKnownAs: [], prev }));
+
+  const propose = await cli(["operation", "propose", wardDid, "--file", updateFile, "--key", "alice-recovered"]);
+  assert.equal(propose.exitCode, 0, propose.stdout);
+  const pendingId = extractPendingId(propose.stdout);
+
+  const status = await cli(["operation", "status", pendingId, "--registrar", DOMAIN]);
+  assert.equal(status.exitCode, 0, status.stdout);
+  assert.match(status.stdout, new RegExp(`For: ${wardDid}`));
+
+  const sign = await cli(["operation", "sign", pendingId, "--registrar", DOMAIN, "--key", "jmsg-key", "-y"]);
+  assert.equal(sign.exitCode, 0, sign.stdout);
+  assert.match(sign.stdout, /Finalized and accepted/);
+
+  const after = JSON.parse((await cli(["resolve", wardDid, "--json"])).stdout) as { verificationMethod: Array<{ publicKeyMultibase: string }> };
+  assert.deepEqual(after.verificationMethod.map((v) => v.publicKeyMultibase), [newPub]);
+});
+
+test("journey: custom OIDC login (custom-oidc-login guide: discovery, confidential client, PKCE, tokens, userinfo, refresh)", async () => {
+  const name = uniqueName("joidc");
+  const did = `did:guardian:${DOMAIN}:${name}`;
+  const secret = extractLoginSecret((await cli(["register", name, "--registrar", DOMAIN])).stdout);
+
+  // 1. Check the provider.
+  const disco = (await (await fetch(`https://${DOMAIN}/.well-known/openid-configuration`)).json()) as { issuer: string; code_challenge_methods_supported: string[]; scopes_supported: string[] };
+  assert.equal(disco.issuer, `https://${DOMAIN}`);
+  assert.deepEqual(disco.code_challenge_methods_supported, ["S256"]);
+  assert.deepEqual(disco.scopes_supported, ["openid", "email", "create:managed-identity"]);
+
+  // 2. Register a confidential client.
+  const reg = await fetch(`https://${DOMAIN}/oauth/register-client`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://rp.example/cb"], client_name: "My App" }) });
+  const client = (await reg.json()) as { client_id: string; client_secret: string; token_endpoint_auth_method: string; registration_access_token: string; registration_client_uri: string };
+  assert.equal(client.token_endpoint_auth_method, "client_secret_basic");
+  assert.ok(client.client_secret && client.registration_access_token);
+  const readBack = await fetch(client.registration_client_uri, { headers: { authorization: `Bearer ${client.registration_access_token}` } });
+  assert.equal(readBack.status, 200);
+
+  // 4. Sign in, with the name@domain form the guide says the field accepts.
+  const { createHash, randomBytes } = await import("node:crypto");
+  const b64url = (buf: Buffer) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  const verifier = b64url(randomBytes(32));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const authorizeUrl = `https://${DOMAIN}/authorize?${new URLSearchParams({ client_id: client.client_id, redirect_uri: "https://rp.example/cb", response_type: "code", scope: "openid email", code_challenge: challenge, code_challenge_method: "S256", state: "s1" })}`;
+  const loginResp = await fetch(authorizeUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, redirect: "manual", body: new URLSearchParams({ name: `${name}@${DOMAIN}`, login_secret: secret }) });
+  const cookie = /gw_session=([^;]+)/.exec(loginResp.headers.get("set-cookie") ?? "");
+  assert.ok(cookie, `login with name@domain failed: ${loginResp.status}`);
+  const consentResp = await fetch(authorizeUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: `gw_session=${cookie![1]}` }, redirect: "manual", body: new URLSearchParams({ consent: "allow" }) });
+  const code = new URL(consentResp.headers.get("location")!).searchParams.get("code")!;
+  assert.ok(code);
+
+  const basic = `Basic ${Buffer.from(`${client.client_id}:${client.client_secret}`).toString("base64")}`;
+  const tokenResp = await fetch(`https://${DOMAIN}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: basic }, body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: "https://rp.example/cb", code_verifier: verifier }) });
+  assert.equal(tokenResp.status, 200);
+  const tok = (await tokenResp.json()) as { id_token: string; access_token: string; refresh_token: string; expires_in: number };
+  assert.ok(tok.id_token && tok.access_token && tok.refresh_token);
+
+  // Result: claims and validation rules the guide states.
+  const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString()) as Record<string, unknown>;
+  const header = JSON.parse(Buffer.from(tok.id_token.split(".")[0], "base64url").toString()) as { alg: string };
+  assert.equal(header.alg, "ES256");
+  for (const t of [tok.id_token, tok.access_token]) {
+    const c = claims(t);
+    assert.equal(c.iss, `https://${DOMAIN}`);
+    assert.equal(c.sub, did);
+    assert.equal(c.aud, client.client_id);
+    assert.equal(c.exp as number - (c.iat as number), 3600);
+  }
+  assert.equal(claims(tok.access_token).typ, "access");
+
+  const ui = await fetch(`https://${DOMAIN}/userinfo`, { headers: { authorization: `Bearer ${tok.access_token}` } });
+  assert.equal(ui.status, 200);
+  const info = (await ui.json()) as { sub: string; name: string; email?: string };
+  assert.equal(info.sub, did);
+  assert.equal(info.name, name);
+  assert.equal(info.email, undefined, "no email claim without a verified forwarding address");
+
+  const withIdToken = await fetch(`https://${DOMAIN}/userinfo`, { headers: { authorization: `Bearer ${tok.id_token}` } });
+  assert.equal(withIdToken.status, 401, "the registrar's endpoints reject an ID token");
+
+  // Refresh tokens rotate on each use.
+  const refresh = await fetch(`https://${DOMAIN}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: basic }, body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tok.refresh_token }) });
+  assert.equal(refresh.status, 200);
+  const refreshed = (await refresh.json()) as { refresh_token: string };
+  assert.ok(refreshed.refresh_token && refreshed.refresh_token !== tok.refresh_token);
+});

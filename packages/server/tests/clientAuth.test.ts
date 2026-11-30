@@ -1,4 +1,4 @@
-// Regression test for the hotfix in migration 0012: authenticateOidcClient
+// Regression test: authenticateOidcClient
 // must never treat an untrusted (e.g. self-registered via the open
 // POST /oauth/register-client) client as a "trusted client acting on a
 // ward's behalf." Uses a minimal fake D1 binding -- just enough of the

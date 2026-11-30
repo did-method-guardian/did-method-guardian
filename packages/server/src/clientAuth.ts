@@ -11,7 +11,7 @@
 // interactive session with this registrar exists) for the two places
 // this is actually used.
 //
-// Hotfix (migration 0012): this MUST stay gated on `client.trusted`, never
+// This MUST stay gated on `client.trusted`, never
 // loosened to "any client that authenticates." POST /oauth/register-client
 // is open, unauthenticated self-registration (RFC 7591) -- without this
 // gate, anyone could register a client and immediately use it here to act
