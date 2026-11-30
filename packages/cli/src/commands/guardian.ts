@@ -204,7 +204,7 @@ export function registerGuardianCommand(program: Command): void {
     .option("--force", "overwrite an existing saved key under the generated default label, if one is somehow already there")
     .option(
       "--held",
-      'for a REGISTRAR-HELD ward only (item 3, pending the spec amendment to REQ-10-13/10-14/§12 -- ask your registrar operator whether it has been approved and deployed): propose this, signed with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login <guardian-did>"); the registrar generates the ward\'s new key itself. Finalizes immediately if that alone is enough, otherwise prints a pending id for other guardians to co-sign.',
+      'for a ward whose key the registrar holds: propose the recovery, signed with the registrar-held key of the identity you are logged in as; the registrar generates the ward\'s new key (REQ-10-13 item 3). Finalizes at once if that is enough, otherwise prints a pending id for other guardians to sign.',
     )
     .action(async (wardDid: Did, guardianDid: Did, opts: { guardianKey?: string; keychain?: boolean; newKey?: string; submit?: boolean; force?: boolean; held?: boolean }) => {
       if (opts.held) {

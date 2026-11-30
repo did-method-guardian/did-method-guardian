@@ -301,12 +301,11 @@ export async function rotateHeldKey(env: Env, auth: AuthenticatedRequest, did: D
 }
 
 /**
- * Item 3 (how-to review follow-up; pending the spec amendment to
- * REQ-10-13/10-14/§12 -- this function implements it, not deployed
- * until that's approved): a guardian or successor of a registrar-HELD
- * ward, with standing (REQ-10-6, enforced by checkAcceptance the same
- * as every other path here, never duplicated in this function), causes
- * this registrar to generate a brand-new key for the ward and propose
+ * Held-ward recovery (REQ-10-13/10-14/§12): a guardian or successor of
+ * a registrar-HELD ward, with standing (REQ-10-6, enforced by
+ * checkAcceptance the same as every other path here, never duplicated
+ * in this function), causes this registrar to generate a brand-new key
+ * for the ward and propose
  * an `update` installing it alone -- without ever needing the ward's
  * own cooperation, a local key, or (if this registrar also holds a key
  * for the calling guardian) anything signed outside this one request.

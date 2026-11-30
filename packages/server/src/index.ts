@@ -227,9 +227,9 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
       }
 
       if (suffix === "/recover" && request.method === "POST") {
-        // Item 3 (pending the spec amendment -- not yet deployed):
-        // authenticated as the GUARDIAN/successor initiating recovery,
-        // not `did` (the ward). The caller must already be a held
+        // Held-ward recovery (REQ-10-13 item 3): authenticated as the
+        // GUARDIAN/successor initiating recovery, not `did` (the
+        // ward). The caller must already be a held
         // identity here itself (signAs's own requirement, inside
         // recoverHeldWard) -- same reasoning as every other guardian-
         // initiated path in this file.

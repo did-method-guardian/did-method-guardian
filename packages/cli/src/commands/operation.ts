@@ -44,7 +44,7 @@ export function registerOperationCommand(program: Command): void {
     .requiredOption("--file <path>", "a JSON file with the operation's own fields, without `proof`")
     .option("--key <label>", "your own saved key to sign with")
     .option("--keychain", "look up the key in the OS keychain instead of a local file")
-    .option("--held", 'sign with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login"), instead of a local key -- REQ-10-13 case 1')
+    .option("--held", 'sign with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login"), instead of a local key')
     .action(async (did: Did, opts: { file: string; key?: string; keychain?: boolean; held?: boolean }) => {
       const body = JSON.parse(readFileSync(opts.file, "utf8")) as Omit<Operation, "proof">;
       if (opts.held) {

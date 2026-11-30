@@ -194,10 +194,9 @@ export interface RecoverOutcome {
 }
 
 /**
- * Item 3 (pending the spec amendment -- not deployed until approved):
- * held-ward recovery. `wardDid` is a registrar-held ward; the
- * registrar generates its new key itself and proposes the update,
- * signed as `guardianDid` via the logged-in session.
+ * Held-ward recovery (REQ-10-13 item 3). `wardDid` is a registrar-held
+ * ward; the registrar generates its new key itself and proposes the
+ * update, signed as `guardianDid` via the logged-in session.
  */
 export async function recoverHeld(wardDid: Did, sessionCookie: string): Promise<RecoverOutcome> {
   const { domain, name } = parseDid(wardDid);
