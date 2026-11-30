@@ -44,14 +44,24 @@ async function waitForReady(timeoutMs: number): Promise<void> {
 before(async () => {
   persistDir = mkdtempSync(path.join(tmpdir(), "guardian-server-test-"));
   await run("npx", ["wrangler", "d1", "migrations", "apply", "guardian-server", "--local", "--persist-to", persistDir]);
-  devProcess = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", persistDir], { cwd: SERVER_DIR, stdio: "pipe" });
+  devProcess = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", persistDir], { cwd: SERVER_DIR, stdio: "pipe", detached: true });
   devProcess.stdout.on("data", () => {});
   devProcess.stderr.on("data", () => {});
   await waitForReady(30_000);
 });
 
 after(async () => {
-  devProcess?.kill();
+  // Stop wrangler and everything it started (npx -> wrangler -> workerd),
+  // not only npx; otherwise the test process never exits on Linux.
+  if (devProcess?.pid) {
+    try {
+      process.kill(-devProcess.pid, "SIGTERM");
+    } catch {
+      // already gone
+    }
+  }
+  devProcess?.stdout.destroy();
+  devProcess?.stderr.destroy();
   rmSync(persistDir, { recursive: true, force: true });
 });
 

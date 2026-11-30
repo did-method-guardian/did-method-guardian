@@ -9,6 +9,7 @@ jobs:
   lib:
     name: packages/lib (build + test)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -22,6 +23,7 @@ jobs:
   server:
     name: packages/server (typecheck + test)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -37,6 +39,7 @@ jobs:
   cli:
     name: packages/cli (build + journey tests against a local wrangler dev)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -50,6 +53,7 @@ jobs:
   website-sync:
     name: website (derived files stay in sync with their source)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - name: Regenerate every derived file (md twins, worker twin-path list, schema copies, requirements.json, llms-full.txt, sitemap.xml)
