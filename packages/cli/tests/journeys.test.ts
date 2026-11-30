@@ -18,6 +18,7 @@
 // readline prompt on process.stdin, which this harness never answers.
 import { test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +70,12 @@ async function waitForReady(timeoutMs: number): Promise<void> {
 before(async () => {
   persistDir = mkdtempSync(path.join(tmpdir(), "guardian-cli-journeys-test-"));
   await run("npx", ["wrangler", "d1", "migrations", "apply", "guardian-server", "--local", "--persist-to", persistDir]);
-  devProcess = spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--persist-to", persistDir], { cwd: SERVER_DIR, stdio: "pipe", detached: true });
+  devProcess = spawn("npx", [
+    "wrangler", "dev", "--port", String(PORT), "--persist-to", persistDir,
+    // Test-only values, so the suite needs no gitignored .dev.vars.
+    "--var", `KEY_ENCRYPTION_KEY:${randomBytes(32).toString("base64")}`,
+    "--var", "EMAIL_PROVIDER:log",
+  ], { cwd: SERVER_DIR, stdio: "pipe", detached: true });
   devProcess.stdout.on("data", () => {});
   devProcess.stderr.on("data", () => {});
   await waitForReady(30_000);
