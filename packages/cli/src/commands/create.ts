@@ -1,6 +1,6 @@
 import { Command } from "commander";
 import { anchorOf, createProof, DEFAULT_POLICY, generateKeypair, operationHash, sortProofs, verifyLog } from "@did-guardian/lib";
-import type { AcceptWardOp, CreateOp, Entry } from "@did-guardian/lib";
+import type { AcceptWardOp, CreateOp, Entry, ReleaseWardOp } from "@did-guardian/lib";
 import { saveKey, loadKey } from "../keystore.js";
 import { fetchLog, submitOperation } from "../registrar-client.js";
 
@@ -55,9 +55,11 @@ export function registerCreateCommand(program: Command): void {
         // attestation, so it's computable from createBase alone, before
         // guardians is ever filled in.
         let guardianEntry: Entry | undefined;
+        let guardianDidForRelease: `did:guardian:${string}` | undefined;
+        let guardianKeyForRelease: Awaited<ReturnType<typeof loadKey>> | undefined;
         if (opts.guardian && opts.guardianKey) {
           const guardianDid = opts.guardian as `did:guardian:${string}`;
-          const guardianKey = await loadKey(opts.guardianKey, {});
+          const guardianKey = await loadKey(opts.guardianKey, opts);
           const guardianLog = await fetchLog(guardianDid);
           if (guardianLog.length === 0) throw new Error(`no such guardian identity: ${guardianDid}`);
           const guardianVerified = await verifyLog(guardianDid, guardianLog);
@@ -91,6 +93,16 @@ export function registerCreateCommand(program: Command): void {
           const consent = await operationHash(acceptResult.operation!);
 
           guardianEntry = { did: guardianDid, anchor: guardianAnchor, keys: guardianState.keys, consent };
+          // Item 5 (how-to review follow-up): this guardian's acceptWard
+          // is now durably submitted and accepted -- if the create below
+          // fails for any reason (the registrar down, the name taken by
+          // a race, etc.), it must be released, same as
+          // registerManagedIdentity (profile.ts) does server-side for
+          // its own equivalent half-done state, or this guardian is left
+          // claiming a ward that was never actually created, wasting a
+          // maxWards slot and blocking a clean retry.
+          guardianDidForRelease = guardianDid;
+          guardianKeyForRelease = guardianKey;
         }
 
         // No initial guardian, unless --guardian/--guardian-key built
@@ -110,15 +122,22 @@ export function registerCreateCommand(program: Command): void {
         };
         const wardProof = await createProof(createOp, key.publicKey, key.privateKey);
         const proofs = [wardProof];
-        if (opts.guardian && opts.guardianKey) {
-          const guardianKey = await loadKey(opts.guardianKey, {});
-          proofs.push(await createProof(createOp, guardianKey.publicKey, guardianKey.privateKey));
+        if (guardianKeyForRelease) {
+          proofs.push(await createProof(createOp, guardianKeyForRelease.publicKey, guardianKeyForRelease.privateKey));
         }
         const signed: CreateOp = { ...createOp, proof: sortProofs(proofs) };
 
         if (opts.registrar) {
           const result = await submitOperation(did, signed);
-          if (!result.accepted) throw new Error(`"${name}" was not accepted by ${domain}: ${result.reason}`);
+          if (!result.accepted) {
+            if (guardianDidForRelease && guardianKeyForRelease) {
+              const guardianLogNow = await fetchLog(guardianDidForRelease);
+              const releaseBase: Omit<ReleaseWardOp, "proof"> = { type: "releaseWard", ward: did, prev: await operationHash(guardianLogNow[guardianLogNow.length - 1]) };
+              const releaseProof = await createProof(releaseBase, guardianKeyForRelease.publicKey, guardianKeyForRelease.privateKey);
+              await submitOperation(guardianDidForRelease, { ...releaseBase, proof: [releaseProof] });
+            }
+            throw new Error(`"${name}" was not accepted by ${domain}: ${result.reason}`);
+          }
           console.log(`${did} is live.`);
           console.log(`Public key (Multikey): ${key.publicKey}`);
           if (guardianEntry) console.log(`Guardian: ${guardianEntry.did}`);

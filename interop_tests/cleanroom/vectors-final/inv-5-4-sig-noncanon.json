@@ -45,7 +45,7 @@
      "cryptosuite": "ecdsa-jcs-2019",
      "proofPurpose": "capabilityInvocation",
      "verificationMethod": "did:key:zDnaebUL8bVktQyP34fWGaMMsVXFt7zmSDBbvS7FSQxvjtVaz#zDnaebUL8bVktQyP34fWGaMMsVXFt7zmSDBbvS7FSQxvjtVaz",
-     "proofValue": "z4ZsZxAVsNhWTA4Yps7myAb46r1PCBKLDH8hpLyBVRLdNfDRHHF9qUHjVoLg326HRSVhWAxJTjAG5Hc8gLSn4yjXt"
+     "proofValue": "z3rbYqK8rWf8TWqn2XsZ8k8TuVUryzqYmd6eNVsyPmR8LywpnqFd1TkeyPtm6G16tJfnsxfvUBfYYFEsdtvbnhHJR"
     },
     {
      "type": "DataIntegrityProof",

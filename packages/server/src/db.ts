@@ -133,9 +133,52 @@ export async function deleteHeldKey(env: Env, did: string): Promise<void> {
   await env.DB.prepare("DELETE FROM held_keys WHERE did = ?").bind(did).run();
 }
 
-/** Rotation: replaces the key this registrar holds for a did that already has one, keeping its existing login_secret_hash. */
+/**
+ * Rotation/recovery: installs the key this registrar now holds for
+ * `did`, keeping its existing login_secret_hash if a row is already
+ * there. An UPSERT, not a plain UPDATE: submitOperation's own stale-key
+ * cleanup (below) may have already deleted this row in the SAME accepted
+ * operation, for the exact reason this call is about to replace it --
+ * a plain UPDATE would then match zero rows and silently lose the new
+ * key.
+ */
 export async function replaceHeldKey(env: Env, did: string, publicKey: string, privateKeyEnc: string): Promise<void> {
-  await env.DB.prepare("UPDATE held_keys SET public_key = ?, private_key_enc = ? WHERE did = ?").bind(publicKey, privateKeyEnc, did).run();
+  await env.DB.prepare(
+    "INSERT INTO held_keys (did, public_key, private_key_enc, login_secret_hash, created_at) VALUES (?, ?, ?, NULL, ?) " +
+      "ON CONFLICT(did) DO UPDATE SET public_key = excluded.public_key, private_key_enc = excluded.private_key_enc",
+  )
+    .bind(did, publicKey, privateKeyEnc, new Date().toISOString())
+    .run();
+}
+
+export interface PendingRecoveryKeyRow {
+  pending_id: string;
+  ward_did: string;
+  public_key: string;
+  private_key_enc: string;
+  created_at: string;
+}
+
+/** Item 3 (held-ward recovery): escrows the key profile.ts's own recoverHeldWard generated, until this pending item finalizes, expires, or is withdrawn. */
+export async function insertPendingRecoveryKey(env: Env, row: PendingRecoveryKeyRow): Promise<void> {
+  await env.DB.prepare("INSERT INTO pending_recovery_keys (pending_id, ward_did, public_key, private_key_enc, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(row.pending_id, row.ward_did, row.public_key, row.private_key_enc, row.created_at)
+    .run();
+}
+
+export async function getPendingRecoveryKey(env: Env, pendingId: string): Promise<PendingRecoveryKeyRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM pending_recovery_keys WHERE pending_id = ?").bind(pendingId).first<PendingRecoveryKeyRow>();
+  return row ?? null;
+}
+
+/** "At most one open registrar-generated recovery per ward" (item 3) -- recoverHeldWard checks this before starting a new one. */
+export async function getPendingRecoveryKeyForWard(env: Env, wardDid: string): Promise<PendingRecoveryKeyRow | null> {
+  const row = await env.DB.prepare("SELECT * FROM pending_recovery_keys WHERE ward_did = ?").bind(wardDid).first<PendingRecoveryKeyRow>();
+  return row ?? null;
+}
+
+export async function deletePendingRecoveryKey(env: Env, pendingId: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM pending_recovery_keys WHERE pending_id = ?").bind(pendingId).run();
 }
 
 export interface PendingProofRow {
@@ -278,6 +321,11 @@ export async function deleteOidcConsent(env: Env, wardDid: string, clientId: str
 /** Revoking access to an app has to actually revoke access, not just "stop remembering consent" -- kills every still-live refresh token this (ward, client) pair has outstanding, so a prior grant can't keep minting fresh access tokens after the consent record is gone. */
 export async function revokeRefreshTokensForWardAndClient(env: Env, wardDid: string, clientId: string): Promise<void> {
   await env.DB.prepare("UPDATE oidc_refresh_tokens SET revoked = 1 WHERE ward_did = ? AND client_id = ?").bind(wardDid, clientId).run();
+}
+
+/** Deactivation ends login (registrar.ts's own submitOperation, on an accepted deactivate): every client this identity ever granted a refresh token to, not just one -- a deactivated identity must stop being able to mint fresh access tokens at all, regardless of which app asks. */
+export async function revokeRefreshTokensForWard(env: Env, wardDid: string): Promise<void> {
+  await env.DB.prepare("UPDATE oidc_refresh_tokens SET revoked = 1 WHERE ward_did = ?").bind(wardDid).run();
 }
 
 export interface AuthCodeRow {

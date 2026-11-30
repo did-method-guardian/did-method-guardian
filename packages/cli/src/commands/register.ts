@@ -16,7 +16,7 @@ export function registerRegisterCommand(program: Command): void {
       console.log(`Created ${result.did}`);
       if (result.login_secret) {
         console.log("");
-        console.log(`Login secret (shown once -- save it now, there's no recovery path if you lose it):`);
+        console.log(`Login secret (shown once -- save it now):`);
         console.log(result.login_secret);
       }
       console.log("");

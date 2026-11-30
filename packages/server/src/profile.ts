@@ -24,13 +24,25 @@ import {
   type RemoveGuardianOp,
   type UpdateOp,
 } from "@did-guardian/lib";
-import { deleteAllLoginSessionsForWard, getHeldKey, getLog, insertHeldKey, replaceHeldKey, deleteHeldKey, setHeldKeyLoginSecretHash, type HeldKeyRow } from "./db.js";
+import {
+  deleteAllLoginSessionsForWard,
+  getHeldKey,
+  getLog,
+  getPendingRecoveryKeyForWard,
+  insertHeldKey,
+  insertPendingRecoveryKey,
+  replaceHeldKey,
+  deleteHeldKey,
+  setHeldKeyLoginSecretHash,
+  setHeldKeyLoginSecretHashForRecovery,
+  type HeldKeyRow,
+} from "./db.js";
 import { didForSegment, submitOperation } from "./registrar.js";
 import { makeResolveLog } from "./logResolver.js";
 import { signAs, type AuthenticatedRequest } from "./signing.js";
 import { RegistrarError } from "./registrarError.js";
 import { encryptSecret, hashPassword, randomSecret } from "./secretBox.js";
-import { proposeOperation, contributeProof, getPendingOperationStatus } from "./pendingProofs.js";
+import { proposeOperation, contributeProof, cancelPendingOperation, getPendingOperationStatus } from "./pendingProofs.js";
 import type { Env } from "./env.js";
 
 /**
@@ -286,6 +298,76 @@ export async function rotateHeldKey(env: Env, auth: AuthenticatedRequest, did: D
   const result = await submitOperation(env, did, op);
   await replaceHeldKey(env, did, newKeypair.publicKey, await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY));
   return { loginSecret: result.newLoginSecret };
+}
+
+/**
+ * Item 3 (how-to review follow-up; pending the spec amendment to
+ * REQ-10-13/10-14/§12 -- this function implements it, not deployed
+ * until that's approved): a guardian or successor of a registrar-HELD
+ * ward, with standing (REQ-10-6, enforced by checkAcceptance the same
+ * as every other path here, never duplicated in this function), causes
+ * this registrar to generate a brand-new key for the ward and propose
+ * an `update` installing it alone -- without ever needing the ward's
+ * own cooperation, a local key, or (if this registrar also holds a key
+ * for the calling guardian) anything signed outside this one request.
+ *
+ * Refuses outright for a self-held ward (REQ-10-13 case 3's own new
+ * precondition: the ward's CURRENT keys must include one this
+ * registrar holds) -- there is no key here to recover FROM in that
+ * case; "guardian recover" (profile.ts's sibling, local-key-signed)
+ * is the existing path for that.
+ *
+ * At most one open registrar-generated recovery per ward: starting a
+ * new one withdraws whatever was already open first (and its own
+ * escrowed key with it, via cancelPendingOperation) -- never two
+ * live, racing recoveries for the same ward, each with its own
+ * freshly-generated key that the other doesn't know about.
+ */
+export async function recoverHeldWard(env: Env, auth: AuthenticatedRequest, wardDid: Did): Promise<{ status: "finalized" | "collecting"; id?: string; reason?: string; login_secret?: string }> {
+  const guardianDid = auth.identity;
+  const log = await getLog(env, wardDid);
+  if (log.length === 0) throw new RegistrarError("this identity has no log yet", 404);
+  const verified = await verifyLog(wardDid, log);
+  if (verified.result !== "valid") throw new RegistrarError("this identity's own log does not verify", 500);
+  const state = verified.state!;
+
+  const held = await getHeldKey(env, wardDid);
+  if (!held || !state.keys.includes(held.public_key as Key)) {
+    throw new RegistrarError(`${wardDid} is not currently a registrar-held identity (this registrar has no current key for it to recover from) -- use "guardian recover" with a local key instead`, 400);
+  }
+
+  const existingOpen = await getPendingRecoveryKeyForWard(env, wardDid);
+  if (existingOpen) await cancelPendingOperation(env, existingOpen.pending_id);
+
+  const prev = await operationHash(log[log.length - 1]);
+  const newKeypair = await generateKeypair();
+  const base: Omit<UpdateOp, "proof"> = { type: "update", keys: [newKeypair.publicKey as Key], services: state.services, alsoKnownAs: state.alsoKnownAs, prev };
+  const newKeyProof = await createProof(base, newKeypair.publicKey as Key, newKeypair.privateKey);
+
+  // The initiating guardian's own approval, toward policy.recovery's
+  // own quorum -- produced here only when this registrar also holds a
+  // key for THAT identity (it must, for `auth` to have authenticated as
+  // it at all: see signAs's own requirement). A federated guardian
+  // reaching this registrar through some other authenticated channel
+  // this function doesn't know about is out of scope for v1.
+  const proofs = [newKeyProof];
+  if (await getHeldKey(env, guardianDid)) proofs.push(await signAs(env, auth, guardianDid, base));
+
+  const privateKeyEnc = await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY);
+  const outcome = await proposeOperation(env, wardDid, base, proofs);
+
+  if (outcome.status === "finalized") {
+    // One guardian's own approval already satisfied policy.recovery --
+    // no pending item was ever created to escrow the key in, so install
+    // it directly here instead.
+    await replaceHeldKey(env, wardDid, newKeypair.publicKey, privateKeyEnc);
+    const loginSecret = randomSecret();
+    await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(loginSecret));
+    return { status: "finalized", login_secret: loginSecret };
+  }
+
+  await insertPendingRecoveryKey(env, { pending_id: outcome.id, ward_did: wardDid, public_key: newKeypair.publicKey, private_key_enc: privateKeyEnc, created_at: new Date().toISOString() });
+  return { status: "collecting", id: outcome.id, reason: outcome.reason };
 }
 
 /**

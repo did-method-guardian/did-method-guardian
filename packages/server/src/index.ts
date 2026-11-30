@@ -3,15 +3,15 @@ import type { DataIntegrityProof, Did, Operation, RemoveGuardianOp, UpdateOp } f
 import { safeFormData } from "./http.js";
 import { didFor } from "./env.js";
 import { getResourceDocument, getResourceLog, submitOperation } from "./registrar.js";
-import { registerIdentity, registerManagedIdentity, isGuardianHeldHere, reissueLoginSecret, rotateHeldKey, takeCustody, deactivateSelf, removeGuardianSelf, removeGuardianWithEvidence, proposeAdopt, confirmAdopt } from "./profile.js";
+import { registerIdentity, registerManagedIdentity, isGuardianHeldHere, reissueLoginSecret, rotateHeldKey, recoverHeldWard, takeCustody, deactivateSelf, removeGuardianSelf, removeGuardianWithEvidence, proposeAdopt, confirmAdopt } from "./profile.js";
 import { proposeOperation, contributeProof, cancelPendingOperation, getPendingOperationStatus, listPendingForDid, expirePendingOperations } from "./pendingProofs.js";
-import { authenticateRequest, authenticatedViaAccessToken } from "./signing.js";
+import { authenticateRequest, authenticatedViaAccessToken, signAs } from "./signing.js";
 import { RegistrarError } from "./registrarError.js";
 import { handleOidcRequest, verifyAccessToken } from "./oidc.js";
 import { handleEmail, requestEmailForwarding, confirmEmailForwarding } from "./email.js";
 import { readCookie, resolveSession } from "./login.js";
 import { authenticateOidcClient } from "./clientAuth.js";
-import { renderPendingOpPage, signAsSelf, withdrawAsSelf, handleDirectLogin, handleLogout } from "./votingPage.js";
+import { renderPendingOpPage, signAsSelf, withdrawAsSelf, handleDirectLogin, handleLogout, matchesOwnLog } from "./votingPage.js";
 import { handleRelaySignPage, handleRelaySignSubmit } from "./relaySign.js";
 import { handleRegisterPage, handleRegisterForm } from "./registerPage.js";
 import { handleAdminPage, handleAdminCreateAccountPage, handleAdminCreateAccountForm, handleAdminAppsPage, handleAdminAppsNewPage, handleAdminAppsNewForm, handleAdminAppsDelete } from "./adminPage.js";
@@ -113,7 +113,7 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
   // REQ-10-1's three resources, plus the profile's own convenience
   // endpoints, all under the one path segment.
   const wellKnownMatch = path.match(
-    /^\/\.well-known\/guardian\/([^/]+)(\/log|\/operations|\/propose|\/email|\/login-secret|\/rotate|\/take-custody|\/remove-self|\/remove|\/adopt|\/adopt\/confirm|\/agent-card\.json)?$/,
+    /^\/\.well-known\/guardian\/([^/]+)(\/log|\/operations|\/propose|\/email|\/login-secret|\/rotate|\/recover|\/take-custody|\/remove-self|\/remove|\/adopt|\/adopt\/confirm|\/agent-card\.json)?$/,
   );
   if (wellKnownMatch) {
     const [, rawName, suffix] = wellKnownMatch;
@@ -148,20 +148,45 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
       }
 
       if (suffix === "/propose" && request.method === "POST") {
-        // No session/trusted-client gate, deliberately -- same trust
-        // model as /operations: the operation's own attached proof is
-        // the authorization. A required signer with no account here at
-        // all must be able to propose or contribute without logging in.
-        // A create reaching this route is just as much anonymous
-        // self-service as one through /operations (S-F3), so it gets
-        // the identical gate -- /propose is not a second, ungated door
-        // into the same acceptance path.
-        const body = (await request.json()) as { operation?: Omit<Operation, "proof">; proof?: DataIntegrityProof };
-        if (!body.operation || !body.proof) return error("operation and proof are required", 400);
+        // No session/trusted-client gate when `proof` is supplied,
+        // deliberately -- same trust model as /operations: the
+        // operation's own attached proof is the authorization. A
+        // required signer with no account here at all must be able to
+        // propose or contribute without logging in. A create reaching
+        // this route is just as much anonymous self-service as one
+        // through /operations (S-F3), so it gets the identical gate --
+        // /propose is not a second, ungated door into the same
+        // acceptance path.
+        const body = (await request.json()) as { operation?: Omit<Operation, "proof">; proof?: DataIntegrityProof; guardian_did?: string };
+        if (!body.operation) return error("operation is required", 400);
         const gated = await checkCreateGate(env, request, body.operation.type);
         if (gated) return gated;
         try {
-          const outcome = await proposeOperation(env, did, body.operation, body.proof);
+          if (body.proof) {
+            const outcome = await proposeOperation(env, did, body.operation, body.proof);
+            return json(outcome, outcome.status === "finalized" ? 201 : 202);
+          }
+
+          // Item 2a (how-to review follow-up): "propose as self" --
+          // REQ-10-13 case 1, the request authenticated as the signer
+          // and containing the document itself. The signer is whoever
+          // callerIdentity resolves (a session, or a trusted client
+          // naming guardian_did), NOT necessarily `did` itself -- a
+          // guardian proposing a deactivate on its ward's own log, say,
+          // authenticates as the guardian while `did` names the ward.
+          const callerDid = await callerIdentity(request, env, body);
+          if (!callerDid) return error("must be signed in, or a trusted client naming guardian_did, to propose with a held key (or supply your own proof)", 403);
+          const auth = await authenticateRequest(request, env, callerDid);
+          if (!auth) return error("must be signed in, or a trusted client naming guardian_did, to propose with a held key (or supply your own proof)", 403);
+          // REQ-5-17: the same check votingPage.ts's own signAsSelf
+          // applies before ever signing a pending operation -- applied
+          // here too, before this registrar signs a BRAND NEW one,
+          // for the identical reason (matchesOwnLog's own comment).
+          if (!(await matchesOwnLog(env, did, body.operation as { type: string; prev?: string | null }))) {
+            return error(`this operation's own "prev" does not match ${did}'s current log -- refusing to sign it`, 409);
+          }
+          const proof = await signAs(env, auth, callerDid, body.operation);
+          const outcome = await proposeOperation(env, did, body.operation, proof);
           return json(outcome, outcome.status === "finalized" ? 201 : 202);
         } catch (e) {
           if (e instanceof RegistrarError) return error(e.message, e.status);
@@ -199,6 +224,22 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
         // rather than being left with no credential at all.
         const { loginSecret } = await rotateHeldKey(env, auth, did);
         return json({ ok: true, did, ...(loginSecret ? { login_secret: loginSecret } : {}) });
+      }
+
+      if (suffix === "/recover" && request.method === "POST") {
+        // Item 3 (pending the spec amendment -- not yet deployed):
+        // authenticated as the GUARDIAN/successor initiating recovery,
+        // not `did` (the ward). The caller must already be a held
+        // identity here itself (signAs's own requirement, inside
+        // recoverHeldWard) -- same reasoning as every other guardian-
+        // initiated path in this file.
+        const body = (await request.json().catch(() => ({}))) as { guardian_did?: string };
+        const callerDid = await callerIdentity(request, env, body);
+        if (!callerDid) return error("must be signed in, or a trusted client naming guardian_did, to initiate a held-ward recovery", 403);
+        const auth = await authenticateRequest(request, env, callerDid);
+        if (!auth) return error("must be signed in, or a trusted client naming guardian_did, to initiate a held-ward recovery", 403);
+        const outcome = await recoverHeldWard(env, auth, did);
+        return json(outcome, outcome.status === "finalized" ? 201 : 202);
       }
 
       if (suffix === "/take-custody" && request.method === "POST") {

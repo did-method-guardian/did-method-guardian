@@ -16,8 +16,6 @@ export interface Env {
   // operator opts a federated peer in explicitly; empty/unset means this
   // registrar only ever trusts its own tokens, same as before this existed.
   FEDERATED_TRUSTED_ISSUERS?: string;
-  // OIDC signing key, set once per deployment -- see oidc.ts
-  OIDC_SIGNING_KEY?: string;
   // Optional pre-seeded keypair for this instance's own bare-domain root
   // identity (spec §2.1) -- an operator who wants to bring their own root
   // key material (e.g. migrating from somewhere, or managing it outside

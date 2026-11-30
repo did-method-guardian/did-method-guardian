@@ -1042,14 +1042,21 @@ def _entry_eq(a, b):
 
 def request_check(did, op, request):
     """REQ-10-13, 10-14 (r7b). request = {"authenticatedAs": DID or null, "registrarProofs": [DIDs whose
-    registrar-held keys the registrar used on `op` for this request]}. The attestation is not counted.
-    A held key may sign for its own identity when the request is authenticated as it, or on the create of that
-    identity in the request that creates it (no authentication needed)."""
+    registrar-held keys the registrar used on `op` for this request], "recoveringHeldWard": bool}. The
+    attestation is not counted. A held key may sign for its own identity when the request is authenticated as
+    it, or on the create of that identity in the request that creates it (no authentication needed), or --
+    item 3 (r8, how-to review follow-up: held-ward recovery, pending the user's approval) -- on an `update` of
+    that identity, when `recoveringHeldWard` asserts the registrar generated the new key being installed and
+    the identity's own current keys already included one this registrar holds. "Authenticated as a guardian or
+    successor of that identity whose entry has standing" (REQ-10-6) is verify()'s own REQ-10-7 job, not
+    re-checked here -- same split as every other row of this method's own approval rules."""
     if request is None:
         return None
     auth = request.get("authenticatedAs")
     allowed = {auth} if auth else set()
     if op.get("type") == "create":
+        allowed.add(did)
+    if op.get("type") == "update" and auth and auth != did and request.get("recoveringHeldWard"):
         allowed.add(did)
     extra = set(request.get("registrarProofs", [])) - allowed
     if extra:

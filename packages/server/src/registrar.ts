@@ -28,6 +28,7 @@ import {
   insertHeldKey,
   insertNameEntry,
   invalidateLoginSecretHash,
+  revokeRefreshTokensForWard,
   setHeldKeyLoginSecretHash,
   setHeldKeyLoginSecretHashForRecovery,
   setPin,
@@ -252,16 +253,36 @@ export async function submitOperation(env: Env, did: Did, candidate: Operation):
       // if this registrar actually holds a key for the identity (a
       // self-held/take-custody'd one has no login_secret concept at
       // all), issue a fresh one now rather than leaving it locked out
-      // until it can reach the registrar through some other channel.
-      // Returned once, below, to whichever request just finalized this
-      // operation -- the guardian's own authenticated request for a
-      // recovery, or the ward's own for a self-rotation, never anyone
-      // else's.
+      // until it can reach the registrar through some other channel --
+      // deliberately unconditional on whether THIS row's own key
+      // field is still current (item 4, below, is what keeps a stale
+      // one from ever being used to SIGN; it never touches login_secret,
+      // a separate credential this row also carries). Returned once,
+      // below, to whichever request just finalized this operation --
+      // the guardian's own authenticated request for a recovery, or
+      // the ward's own for a self-rotation, never anyone else's.
       if (await getHeldKey(env, did)) {
         newLoginSecret = randomSecret();
         await setHeldKeyLoginSecretHashForRecovery(env, did, await hashPassword(newLoginSecret));
       }
     }
+  }
+
+  // Item 1 (how-to review follow-up, security gap): an accepted
+  // deactivate must end this identity's own access everywhere, not
+  // just stop it from being offered in a UI -- verifyLogin and the
+  // OIDC /authorize login step already refuse it directly (login.ts's
+  // own isDeactivated), but a session or refresh token issued BEFORE
+  // this moment would otherwise keep working until it expired on its
+  // own. No reissue here, unlike the keys-changed branch above --
+  // there is no recovering from a deactivation, by design (REQ-6-13),
+  // so handing out a fresh login_secret for an identity that's now
+  // permanently deactivated would just reopen the door this operation
+  // closed.
+  if (toAccept.type === "deactivate") {
+    await deleteAllLoginSessionsForWard(env, did);
+    await revokeRefreshTokensForWard(env, did);
+    await invalidateLoginSecretHash(env, did);
   }
 
   return { operation: toAccept, newLoginSecret };

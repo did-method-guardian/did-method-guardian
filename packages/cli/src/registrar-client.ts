@@ -56,6 +56,8 @@ export interface SubmitResult {
   accepted: boolean;
   operation?: Operation;
   reason?: string;
+  /** Item 5 (how-to review follow-up): present exactly when this operation was the one that just finalized a guardian-approved recovery for a registrar-held identity -- shown once, never retrievable again. */
+  login_secret?: string;
 }
 
 export async function submitOperation(did: Did, op: Operation): Promise<SubmitResult> {
@@ -65,9 +67,9 @@ export async function submitOperation(did: Did, op: Operation): Promise<SubmitRe
     headers: { "content-type": "application/json" },
     body: JSON.stringify(op),
   });
-  const body = (await res.json()) as { accepted?: boolean; operation?: Operation; error?: string };
+  const body = (await res.json()) as { accepted?: boolean; operation?: Operation; login_secret?: string; error?: string };
   if (!res.ok) return { accepted: false, reason: body.error ?? `HTTP ${res.status}` };
-  return { accepted: true, operation: body.operation };
+  return { accepted: true, operation: body.operation, login_secret: body.login_secret };
 }
 
 /**
@@ -146,6 +148,8 @@ export interface ProposeOutcome {
   id?: string;
   operation?: Operation;
   reason?: string;
+  /** Item 5: present exactly when this contribution was the one that just finalized a guardian-approved recovery -- see SubmitResult's own comment. */
+  login_secret?: string;
 }
 
 /** The generic multi-signer proposal flow (REQ-10-7's own cross-log checks apply the same as a direct submission) -- for an operation this one signature alone can't satisfy. */
@@ -155,6 +159,64 @@ export async function proposeOperation(did: Did, operation: Omit<Operation, "pro
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ operation, proof }),
+  });
+  const body = (await res.json()) as ProposeOutcome & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body;
+}
+
+/**
+ * Item 2a (how-to review follow-up): "propose as self" -- this
+ * registrar signs `operation` with the logged-in session's own
+ * registrar-held key (REQ-10-13 case 1), no local key or proof needed
+ * at all. The session's own identity doesn't have to equal `did` --
+ * the session's own domain just has to match it (the CLI's own
+ * requireSessionFor already checked that before this is called), e.g.
+ * a guardian proposing a deactivate on its ward's own log.
+ */
+export async function proposeAsHeld(did: Did, operation: Omit<Operation, "proof">, sessionCookie: string): Promise<ProposeOutcome> {
+  const { domain, name } = parseDid(did);
+  const res = await fetch(`https://${domain}${wellKnownPath(name)}/propose`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: `gw_session=${sessionCookie}` },
+    body: JSON.stringify({ operation }),
+  });
+  const body = (await res.json()) as ProposeOutcome & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body;
+}
+
+export interface RecoverOutcome {
+  status: "finalized" | "collecting";
+  id?: string;
+  reason?: string;
+  login_secret?: string;
+}
+
+/**
+ * Item 3 (pending the spec amendment -- not deployed until approved):
+ * held-ward recovery. `wardDid` is a registrar-held ward; the
+ * registrar generates its new key itself and proposes the update,
+ * signed as `guardianDid` via the logged-in session.
+ */
+export async function recoverHeld(wardDid: Did, sessionCookie: string): Promise<RecoverOutcome> {
+  const { domain, name } = parseDid(wardDid);
+  const res = await fetch(`https://${domain}${wellKnownPath(name)}/recover`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: `gw_session=${sessionCookie}` },
+    body: JSON.stringify({}),
+  });
+  const body = (await res.json()) as RecoverOutcome & { error?: string };
+  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  return body;
+}
+
+/** Item 2b: the JSON equivalent of the browser's own sign-as-self form POST -- same digest binding, same REQ-5-17 check, server-side. */
+export async function signAsHeld(registrarDomain: string, pendingId: string, digest: string, sessionCookie: string): Promise<ProposeOutcome> {
+  const res = await fetch(`https://${registrarDomain}/.well-known/guardian/pending/${pendingId}/sign-as-self`, {
+    method: "POST",
+    headers: { "content-type": "application/json", cookie: `gw_session=${sessionCookie}` },
+    body: JSON.stringify({ digest }),
   });
   const body = (await res.json()) as ProposeOutcome & { error?: string };
   if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);

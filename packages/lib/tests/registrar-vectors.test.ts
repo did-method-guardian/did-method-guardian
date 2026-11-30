@@ -25,7 +25,7 @@ interface RegistrarVector {
   acceptedCreates?: string[];
   rejectedCreates?: string[];
   pins?: Record<string, [string, string]>;
-  request?: { authenticatedAs: Did | null; registrarProofs: Did[] };
+  request?: { authenticatedAs: Did | null; registrarProofs: Did[]; recoveringHeldWard?: boolean };
 }
 
 /** A plain in-memory PinStore, pre-seeded from the vector's own `pins` field (REQ-11-3's own shape: {anchor, version}, here given as the [anchor, version] tuple the README documents). */

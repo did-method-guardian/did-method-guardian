@@ -168,7 +168,6 @@
   // same scroll-position-based active-tracking this session already
   // debugged for the flat version -- only the markup/level changed. ---
   var toc = document.getElementById("TableOfContents");
-  var tocSidebar = document.querySelector(".toc-sidebar");
   var headings = article.querySelectorAll("h2, h3");
   var linkByHeadingId = {};
   if (headings.length >= 2 && toc) {
@@ -217,8 +216,32 @@
       { passive: true },
     );
     updateActive();
-  } else if (tocSidebar) {
-    tocSidebar.hidden = true;
+  } else {
+    var tocBlock = document.getElementById("toc-block");
+    if (tocBlock) tocBlock.hidden = true;
+  }
+
+  // --- How-to guides list: mark the current guide, open on wide screens,
+  // collapsed on narrow ones (where the sidebar sits above the article). ---
+  var guides = document.getElementById("guides-nav");
+  if (guides) {
+    guides.querySelectorAll("a").forEach(function (a) {
+      var href = a.getAttribute("href");
+      if (!href.endsWith("/")) href += "/";
+      if (href === path) {
+        a.classList.add("active");
+        a.setAttribute("aria-current", "page");
+      }
+    });
+    var wide = window.matchMedia("(min-width: 70rem)");
+    function syncGuides() {
+      guides.open = wide.matches;
+    }
+    syncGuides();
+    wide.addEventListener("change", syncGuides);
+    guides.querySelector("summary").addEventListener("click", function (e) {
+      if (wide.matches) e.preventDefault();
+    });
   }
 
   // --- Mobile "on this page" accordion: collapsed by default, collapses

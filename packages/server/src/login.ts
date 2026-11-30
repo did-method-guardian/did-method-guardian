@@ -1,6 +1,7 @@
 import type { Env } from "./env.js";
-import { getHeldKey, getNameEntry, getLoginSession, insertLoginSession, deleteLoginSession } from "./db.js";
+import { getHeldKey, getNameEntry, getLoginSession, insertLoginSession, deleteLoginSession, getLog } from "./db.js";
 import { verifyCredential, randomSecret } from "./secretBox.js";
+import { verifyLog, type Did } from "@did-guardian/lib";
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
@@ -62,6 +63,24 @@ export function normalizeLoginIdentifier(env: Env, input: string): string {
   return name === "_" ? "" : name;
 }
 
+/**
+ * Deactivation ends login (security gap, closed per thoward-59's
+ * review): a deactivated identity's own held_keys row (login_secret and
+ * session) is already wiped the moment its deactivate is accepted
+ * (registrar.ts's own submitOperation), so this is defense in depth,
+ * not the only thing closing the door -- it also catches a login_secret
+ * somehow still set (there's no reissue path after deactivation, but a
+ * future change shouldn't have to remember that). A DID with no local
+ * log (nothing this registrar custodies) is never "deactivated" by this
+ * check -- it isn't this registrar's own state to have an opinion on.
+ */
+export async function isDeactivated(env: Env, did: Did): Promise<boolean> {
+  const log = await getLog(env, did);
+  if (log.length === 0) return false;
+  const verified = await verifyLog(did, log);
+  return verified.result !== "valid" || verified.state!.deactivated === true;
+}
+
 export async function verifyLogin(env: Env, name: string, loginSecret: string): Promise<string | null> {
   const normalized = normalizeLoginIdentifier(env, name);
   const nameEntry = await getNameEntry(env, env.REGISTRAR_DOMAIN, normalized);
@@ -69,6 +88,7 @@ export async function verifyLogin(env: Env, name: string, loginSecret: string): 
   const held = await getHeldKey(env, nameEntry.did);
   if (!held || !held.login_secret_hash) return null;
   if (!(await verifyCredential(loginSecret, held.login_secret_hash))) return null;
+  if (await isDeactivated(env, held.did as Did)) return null;
   return held.did;
 }
 

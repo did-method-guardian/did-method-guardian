@@ -3,10 +3,24 @@
 // met." `checkAcceptance` is the single oracle for "is this enough" --
 // there is no separate per-type threshold rule to maintain here.
 import { checkAcceptance, contentRef, sortProofs, type DataIntegrityProof, type Did, type Operation } from "@did-guardian/lib";
-import { deletePendingProof, getLog, getPendingProof, insertPendingProof, appendPendingProof, listAllPendingProofs, listPendingProofsForDid, type PendingProofRow } from "./db.js";
+import {
+  deletePendingProof,
+  deletePendingRecoveryKey,
+  getLog,
+  getPendingProof,
+  getPendingRecoveryKey,
+  insertPendingProof,
+  appendPendingProof,
+  listAllPendingProofs,
+  listPendingProofsForDid,
+  replaceHeldKey,
+  setHeldKeyLoginSecretHashForRecovery,
+  type PendingProofRow,
+} from "./db.js";
 import { makeResolveLog } from "./logResolver.js";
 import { submitOperation } from "./registrar.js";
 import { RegistrarError } from "./registrarError.js";
+import { hashPassword, randomSecret } from "./secretBox.js";
 import type { Env } from "./env.js";
 
 const EXPIRY_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -20,12 +34,42 @@ function candidateFrom(row: PendingProofRow, proofs: DataIntegrityProof[]): Oper
 }
 
 /**
- * Proposes a candidate operation (its `prev` already set against the
- * current log) with the proposer's own proof already attached. Finalizes
- * immediately if that one proof is already enough.
+ * Item 3 (held-ward recovery): if `id` is the pending item for a
+ * registrar-generated recovery (profile.ts's own recoverHeldWard), the
+ * generated key it's been holding in escrow becomes this ward's new
+ * held key now that the update finalized, and a fresh login secret
+ * replaces the one submitOperation's own keys-changed handling just
+ * invalidated (it had no held key to reissue against at that moment --
+ * this key wasn't installed yet). Returns that secret, overriding
+ * whatever submitOperation itself returned (always undefined here, for
+ * the same reason); a no-op, returning undefined, for every other kind
+ * of finalized operation.
  */
-export async function proposeOperation(env: Env, did: Did, candidateWithoutProof: Omit<Operation, "proof">, proposerProof: DataIntegrityProof): Promise<PendingOutcome> {
-  const proofs = [proposerProof];
+async function installRecoveredKeyIfPending(env: Env, id: string, wardDid: Did): Promise<string | undefined> {
+  const recoveryKey = await getPendingRecoveryKey(env, id);
+  if (!recoveryKey) return undefined;
+  await replaceHeldKey(env, wardDid, recoveryKey.public_key, recoveryKey.private_key_enc);
+  const loginSecret = randomSecret();
+  await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(loginSecret));
+  await deletePendingRecoveryKey(env, id);
+  return loginSecret;
+}
+
+/**
+ * Proposes a candidate operation (its `prev` already set against the
+ * current log) with the proposer's own proof(s) already attached (one,
+ * for every caller except profile.ts's own recoverHeldWard, which
+ * supplies two: the registrar-generated key's own self-proof, and the
+ * initiating guardian's). Finalizes immediately if that's already
+ * enough.
+ */
+export async function proposeOperation(
+  env: Env,
+  did: Did,
+  candidateWithoutProof: Omit<Operation, "proof">,
+  proposerProof: DataIntegrityProof | DataIntegrityProof[],
+): Promise<PendingOutcome> {
+  const proofs = Array.isArray(proposerProof) ? proposerProof : [proposerProof];
   const candidate = { ...candidateWithoutProof, proof: sortProofs(proofs) } as Operation;
   const existingLog = await getLog(env, did);
   const result = await checkAcceptance(did, existingLog, candidate, makeResolveLog(env));
@@ -53,6 +97,7 @@ export async function contributeProof(env: Env, id: string, proof: DataIntegrity
   if (!row) throw new RegistrarError("no such pending operation", 404);
   if (new Date(row.expires_at).getTime() < Date.now()) {
     await deletePendingProof(env, id);
+    await deletePendingRecoveryKey(env, id);
     throw new RegistrarError("this pending operation has expired", 410);
   }
 
@@ -66,7 +111,8 @@ export async function contributeProof(env: Env, id: string, proof: DataIntegrity
   if (result.accepted) {
     const submitted = await submitOperation(env, row.did, candidate);
     await deletePendingProof(env, id);
-    return { status: "finalized", operation: submitted.operation, ...(submitted.newLoginSecret ? { login_secret: submitted.newLoginSecret } : {}) };
+    const recoveredLoginSecret = await installRecoveredKeyIfPending(env, id, row.did as Did);
+    return { status: "finalized", operation: submitted.operation, ...((recoveredLoginSecret ?? submitted.newLoginSecret) ? { login_secret: recoveredLoginSecret ?? submitted.newLoginSecret } : {}) };
   }
   return { status: "collecting", id, reason: result.reason };
 }
@@ -76,6 +122,10 @@ export async function cancelPendingOperation(env: Env, id: string): Promise<void
   const row = await getPendingProof(env, id);
   if (!row) throw new RegistrarError("no such pending operation", 404);
   await deletePendingProof(env, id);
+  // Item 3: a withdrawn registrar-generated recovery's own escrowed key
+  // is gone for good too -- nothing should ever be able to sign with it
+  // again once the pending item it was generated for no longer exists.
+  await deletePendingRecoveryKey(env, id);
 }
 
 /**
@@ -109,6 +159,12 @@ export async function listPendingForDid(env: Env, did: Did): Promise<Array<{ id:
 export async function expirePendingOperations(env: Env): Promise<void> {
   const rows = await listAllPendingProofs(env);
   for (const row of rows) {
-    if (new Date(row.expires_at).getTime() < Date.now()) await deletePendingProof(env, row.id);
+    if (new Date(row.expires_at).getTime() < Date.now()) {
+      await deletePendingProof(env, row.id);
+      // Item 3: same reasoning as cancelPendingOperation -- an expired
+      // registrar-generated recovery's own escrowed key must not
+      // outlive the pending item it was generated for.
+      await deletePendingRecoveryKey(env, row.id);
+    }
   }
 }

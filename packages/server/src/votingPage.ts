@@ -40,8 +40,12 @@ import { operationHash, verifyLog, type Did } from "@did-guardian/lib";
  * identity's own guardian, believing it is approving THIS DID's
  * recovery, unwittingly produces a proof that is equally valid if
  * resubmitted directly to that OTHER identity's own log instead.
+ *
+ * Exported for index.ts's own "propose as self" (item 2a): the exact
+ * same check, before this registrar ever produces a held-key proof for
+ * a brand-new proposal, not just before signing one already pending.
  */
-async function matchesOwnLog(env: Env, did: Did, operation: { type: string; prev?: string | null }): Promise<boolean> {
+export async function matchesOwnLog(env: Env, did: Did, operation: { type: string; prev?: string | null }): Promise<boolean> {
   if (operation.type === "create") return true;
   const log = await getLog(env, did);
   const verified = await verifyLog(did, log);
@@ -50,6 +54,10 @@ async function matchesOwnLog(env: Env, did: Did, operation: { type: string; prev
 }
 
 const SESSION_COOKIE = "gw_session";
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
+}
 
 /** Only ever a same-origin relative path -- never follow an open redirect to an arbitrary external target. Exported for registerPage.ts's own return_to handling, the same convention. */
 export function isSafeReturnTo(path: string): boolean {
@@ -138,47 +146,62 @@ export async function renderPendingOpPage(env: Env, wardName: string, id: string
   return html(pageShell(`${opType} -- did:guardian`, body));
 }
 
-/** POST .../pending/<id>/sign-as-self -- gw_session-gated. Signs server-side with the key this registrar already custodies for the logged-in identity, same model as /rotate; never for an identity hosted elsewhere, which this registrar has no key for. */
+/**
+ * POST .../pending/<id>/sign-as-self -- gw_session-gated. Signs
+ * server-side with the key this registrar already custodies for the
+ * logged-in identity, same model as /rotate; never for an identity
+ * hosted elsewhere, which this registrar has no key for.
+ *
+ * Item 2b (how-to review follow-up): also answers a plain JSON POST,
+ * for the CLI's own "operation sign <id> --held" -- a browser's own
+ * form submission and a script's own JSON body hit the identical
+ * digest-binding and REQ-5-17 checks below; only the request/response
+ * shape differs, picked by this request's own content-type (never by
+ * Accept alone -- the digest has to come from somewhere, and a bare
+ * GET-shaped Accept negotiation has no body to carry it in).
+ */
 export async function signAsSelf(request: Request, env: Env, id: string): Promise<Response> {
+  const isJson = (request.headers.get("content-type") ?? "").includes("application/json");
+  const fail = (title: string, message: string, status: number): Response =>
+    isJson ? json({ error: message }, status) : html(pageShell(title, `<h1>${escapeHtml(title)}</h1><p class="error">${escapeHtml(message)}</p>`), status);
+
   const sessionId = readCookie(request, SESSION_COOKIE);
   const signerDid = sessionId ? ((await resolveSession(env, sessionId)) as Did | null) : null;
-  if (!signerDid) return html(pageShell("Sign in required", `<h1>Sign in required</h1><p class="error">You need to be signed in to sign this.</p>`), 401);
+  if (!signerDid) return fail("Sign in required", "you need to be signed in to sign this", 401);
   const auth = await authenticateRequest(request, env, signerDid);
-  if (!auth) return html(pageShell("Sign in required", `<h1>Sign in required</h1><p class="error">You need to be signed in to sign this.</p>`), 401);
+  if (!auth) return fail("Sign in required", "you need to be signed in to sign this", 401);
 
   let status: { did: Did; operation: object; digest: string };
   try {
     status = await getPendingOperationStatus(env, id);
   } catch (e) {
-    if (e instanceof RegistrarError) return html(pageShell("Not found", `<h1>Not found</h1><p class="error">${escapeHtml(e.message)}</p>`), e.status);
+    if (e instanceof RegistrarError) return fail("Not found", e.message, e.status);
     throw e;
   }
 
   // F2 (confused deputy): the form that renders this operation carries
   // its digest as a hidden field (renderPendingOpPage, above) -- this
   // request must echo it back, so a held key never signs anything the
-  // signer wasn't actually just shown on this exact page.
-  const form = await safeFormData(request);
-  const submittedDigest = String(form.get("digest") ?? "");
+  // signer wasn't actually just shown on this exact page (or, for the
+  // CLI's own flow, the exact operation its own "operation sign"
+  // command just printed and asked to confirm).
+  const submittedDigest = isJson ? String(((await request.json()) as { digest?: string }).digest ?? "") : String((await safeFormData(request)).get("digest") ?? "");
   if (submittedDigest !== status.digest) {
-    return html(pageShell("Couldn't sign", `<h1>Couldn't sign</h1><p class="error">This confirmation doesn't match the operation's current content -- reload the page and try again.</p>`), 400);
+    return fail("Couldn't sign", "this confirmation doesn't match the operation's current content -- fetch it again and try again", 400);
   }
 
   // REQ-5-17 (r7d, audit r4): never create a proof for this operation
   // without independently checking its own "prev" against the DID
   // this proposal claims it is for -- see matchesOwnLog's own comment.
   if (!(await matchesOwnLog(env, status.did, status.operation as { type: string; prev?: string | null }))) {
-    return html(
-      pageShell("Couldn't sign", `<h1>Couldn't sign</h1><p class="error">This proposal's own "prev" does not match ${escapeHtml(status.did)}'s current log -- it cannot be the next operation for this identity. Refusing to sign.</p>`),
-      409,
-    );
+    return fail("Couldn't sign", `this proposal's own "prev" does not match ${status.did}'s current log -- it cannot be the next operation for this identity. Refusing to sign.`, 409);
   }
 
   let proof;
   try {
     proof = await signAs(env, auth, signerDid, status.operation);
   } catch (e) {
-    if (e instanceof RegistrarError) return html(pageShell("Couldn't sign", `<h1>Couldn't sign</h1><p class="error">${escapeHtml(e.message)}</p>`), e.status);
+    if (e instanceof RegistrarError) return fail("Couldn't sign", e.message, e.status);
     throw e;
   }
 
@@ -186,9 +209,11 @@ export async function signAsSelf(request: Request, env: Env, id: string): Promis
   try {
     outcome = await contributeProof(env, id, proof);
   } catch (e) {
-    if (e instanceof RegistrarError) return html(pageShell("Couldn't sign", `<h1>Couldn't sign</h1><p class="error">${escapeHtml(e.message)}</p>`), e.status);
+    if (e instanceof RegistrarError) return fail("Couldn't sign", e.message, e.status);
     throw e;
   }
+
+  if (isJson) return json(outcome, outcome.status === "finalized" ? 200 : 202);
 
   // A fresh login secret, issued because this signature was the one
   // that just finalized a guardian-approved recovery, is shown here

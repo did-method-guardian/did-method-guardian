@@ -1456,6 +1456,13 @@ def build():
       "accepted")
     R("reg-inv-10-13-unauthenticated-update", "update-key", "REQ-10-13", "an unauthenticated request makes the registrar sign alice's update "
       "with alice's held key", m_vec(lambda v, w: v.__setitem__("request", {"authenticatedAs": None, "registrarProofs": [ALICE]})))
+    # REQ-10-13 item 3 (r8, how-to review follow-up: held-ward recovery -- pending the user's approval of the spec amendment)
+    R("reg-10-13-held-ward-recovery", "recovery-N1", "REQ-10-13", "a request authenticated as guard0, a guardian of alice (a registrar-held "
+      "ward) with standing, causes a held-key proof for alice using a key the registrar generated for this exact update",
+      m_vec(lambda v, w: v.__setitem__("request", {"authenticatedAs": G0, "registrarProofs": [ALICE], "recoveringHeldWard": True})), "accepted")
+    R("reg-inv-10-13-held-ward-recovery-not-flagged", "recovery-N1", "REQ-10-13", "the identical request, but recoveringHeldWard is not "
+      "asserted: a held-key proof for alice is not allowed for a request authenticated as guard0 under case 1 or case 2 alone",
+      m_vec(lambda v, w: v.__setitem__("request", {"authenticatedAs": G0, "registrarProofs": [ALICE]})))
     M("inv-7-6-D2-relists-critical", "D2-drop-with-critical", "REQ-7-6", "r7b: the waiver setPolicy re-lists an already critical name; "
       "'the operation has no critical' fails", m_body(lambda b, w, i: b.__setitem__("critical", [MINKEYS])))
     S("res-inv-11-9-different-identity", "pins-base", "REQ-11-9", "the resolver's pin for alice has the root's anchor: no DID document",

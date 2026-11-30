@@ -25,7 +25,7 @@ import {
 } from "./db.js";
 import { encryptSecret, decryptSecret, randomSecret, hashSecret } from "./secretBox.js";
 import { importSigningKeypair, signJwt, verifyJwt, verifyPkce, decodeJwtUnsafe, type SigningKeypair } from "./jwt.js";
-import { verifyLogin, createLoginSession, resolveSession, readCookie, normalizeLoginIdentifier } from "./login.js";
+import { verifyLogin, createLoginSession, resolveSession, readCookie, normalizeLoginIdentifier, isDeactivated } from "./login.js";
 import { html, escapeHtml, authPageShell } from "./htmlPage.js";
 
 const SESSION_COOKIE = "gw_session";
@@ -420,6 +420,15 @@ async function handleAuthorize(request: Request, env: Env, url: URL): Promise<Re
     }
   }
 
+  // Item 1 (how-to review follow-up): a deactivated identity must never
+  // reach a consent decision or an auth code, whether it got here via a
+  // fresh login_secret (verifyLogin already refuses this, but checked
+  // again here so this doesn't rely on that alone) or a session/consent
+  // cookie issued before it was deactivated.
+  if (await isDeactivated(env, wardDid as Did)) {
+    return err("this identity has been deactivated", 403);
+  }
+
   if (consentDecision === "deny") {
     const redirect = new URL(redirectUri);
     redirect.searchParams.set("error", "access_denied");
@@ -666,6 +675,14 @@ async function handleToken(request: Request, env: Env): Promise<Response> {
     return err("PKCE verification failed", 400);
   }
 
+  // Item 1: the authorize step that minted this code already checked
+  // deactivation, but a code is good for several minutes -- checked
+  // again here against whatever's current now, not what was true when
+  // the code was issued.
+  if (await isDeactivated(env, authCode.ward_did as Did)) {
+    return err("this identity has been deactivated", 403);
+  }
+
   const { idToken, accessToken } = await issueTokenPair(env, authCode.ward_did, authCode.client_id, authCode.nonce, authCode.scope, authCode.resource);
   const refreshToken = await issueRefreshToken(env, authCode.client_id, authCode.ward_did, authCode.scope, authCode.resource);
 
@@ -701,6 +718,16 @@ async function handleRefreshGrant(b: Record<string, string>, clientSecret: strin
   const client = await getOidcClient(env, stored.client_id);
   if (!client) return err("unknown client", 400);
   if (!(await requireClientAuth(client, clientSecret))) return err("invalid client credentials", 401);
+
+  // Item 1: an accepted deactivate already revokes every refresh token
+  // this ward has outstanding (registrar.ts's own submitOperation), so
+  // this is defense in depth, same reasoning as login.ts's own
+  // isDeactivated check in verifyLogin -- never assume the only thing
+  // standing between a deactivated identity and a fresh access token is
+  // that revocation having already run.
+  if (await isDeactivated(env, stored.ward_did as Did)) {
+    return err("this identity has been deactivated", 403);
+  }
 
   // RFC 8707 §2: a refresh request may narrow (never widen) the resource a
   // new token is scoped to. Only accepted when one was already established
@@ -757,6 +784,16 @@ async function handleTokenExchangeGrant(b: Record<string, string>, clientSecret:
 
   const targetHeld = await getHeldKey(env, targetDid);
   if (!targetHeld) return err(`"${targetDid}" is not an identity this registrar custodies -- it has no key material to issue a token for`, 400);
+
+  // Item 1: checked for BOTH identities this grant ever concerns --
+  // the actor (verifyAccessToken's own subject_token check above
+  // already refuses a deactivated subject, but checked again here for
+  // the same defense-in-depth reason as every other grant) and the
+  // resource, which is never covered by that check at all (it's a bare
+  // string in the request, not something a token was ever verified
+  // against).
+  if (await isDeactivated(env, actorDid as Did)) return err(`"${actorDid}" has been deactivated`, 403);
+  if (await isDeactivated(env, targetDid as Did)) return err(`"${targetDid}" has been deactivated`, 403);
 
   const actingAsWard = actorDid !== targetDid;
   if (actingAsWard) {
@@ -927,6 +964,17 @@ export async function verifyAccessToken(env: Env, token: string): Promise<Verifi
   }
 
   if (checkLocalRevocation && typeof payload.jti === "string" && (await isJtiRevoked(env, payload.jti))) return null;
+
+  // Item 1: every caller of this function (handleUserinfo, the
+  // token-exchange grant's own subject_token check, and index.ts's
+  // bearer-authenticated /register) treats a non-null return as "this
+  // bearer token is good" -- a still-unexpired access token minted
+  // before this identity was deactivated must stop being good the
+  // moment it is, not merely stop being mintable. A federated subject
+  // has no local log, so this is always false for one (that
+  // registrar's own problem, not checkable from here).
+  if (await isDeactivated(env, payload.sub as Did)) return null;
+
   const scope = typeof payload.scope === "string" ? payload.scope.split(/\s+/).filter(Boolean) : [];
   return { sub: payload.sub, scope };
 }

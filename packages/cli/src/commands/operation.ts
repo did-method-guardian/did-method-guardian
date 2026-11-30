@@ -11,17 +11,27 @@ import { createProof, operationHash, parseDid, verifyLog } from "@did-guardian/l
 import type { Did, Operation } from "@did-guardian/lib";
 import { loadKey } from "../keystore.js";
 import { confirmYesNo } from "../confirm.js";
-import { contributeProof, fetchLog, fetchPendingStatus, proposeOperation } from "../registrar-client.js";
+import { contributeProof, fetchLog, fetchPendingStatus, proposeAsHeld, proposeOperation, signAsHeld } from "../registrar-client.js";
+import { requireSessionFor } from "../state.js";
 
-function reportOutcome(outcome: { status: string; id?: string; operation?: Operation; reason?: string }): void {
+function reportOutcome(outcome: { status: string; id?: string; operation?: Operation; reason?: string; login_secret?: string }): void {
   if (outcome.status === "finalized") {
     console.log("Finalized and accepted.");
+    // Item 5 (how-to review follow-up): present exactly when this was
+    // the contribution that just finalized a guardian-approved
+    // recovery for a registrar-held identity -- shown once, here,
+    // never retrievable again.
+    if (outcome.login_secret) {
+      console.log("");
+      console.log("New login secret for this identity (shown once -- copy it now and pass it to the owner out of band):");
+      console.log(outcome.login_secret);
+    }
     return;
   }
   console.log(`Collecting -- not yet enough approvals (${outcome.reason ?? "waiting on more signers"}).`);
   if (outcome.id) {
     console.log(`Pending id: ${outcome.id}`);
-    console.log(`Every other required signer runs: did-guardian operation sign ${outcome.id} --registrar <domain> --key <label>`);
+    console.log(`Every other required signer runs: did-guardian operation sign ${outcome.id} --registrar <domain> --key <label> (or --held, if also registrar-held)`);
   }
 }
 
@@ -32,10 +42,18 @@ export function registerOperationCommand(program: Command): void {
     .command("propose <did>")
     .description("sign and propose an operation (read from a JSON file, without its own proof) -- finalizes immediately if your signature alone is already enough")
     .requiredOption("--file <path>", "a JSON file with the operation's own fields, without `proof`")
-    .requiredOption("--key <label>", "your own saved key to sign with")
+    .option("--key <label>", "your own saved key to sign with")
     .option("--keychain", "look up the key in the OS keychain instead of a local file")
-    .action(async (did: Did, opts: { file: string; key: string; keychain?: boolean }) => {
+    .option("--held", 'sign with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login"), instead of a local key -- REQ-10-13 case 1')
+    .action(async (did: Did, opts: { file: string; key?: string; keychain?: boolean; held?: boolean }) => {
       const body = JSON.parse(readFileSync(opts.file, "utf8")) as Omit<Operation, "proof">;
+      if (opts.held) {
+        const session = requireSessionFor(did);
+        const outcome = await proposeAsHeld(did, body, session.cookie);
+        reportOutcome(outcome);
+        return;
+      }
+      if (!opts.key) throw new Error("--key is required (or pass --held to sign with a registrar-held key via your logged-in session instead)");
       const key = await loadKey(opts.key, opts);
       const proof = await createProof(body, key.publicKey, key.privateKey);
       const outcome = await proposeOperation(did, body, proof);
@@ -46,10 +64,11 @@ export function registerOperationCommand(program: Command): void {
     .command("sign <pending-id>")
     .description("add your own signature to a proposal already collecting on some registrar")
     .requiredOption("--registrar <domain>", "the registrar's domain the proposal lives on")
-    .requiredOption("--key <label>", "your own saved key to sign with")
+    .option("--key <label>", "your own saved key to sign with")
     .option("--keychain", "look up the key in the OS keychain instead of a local file")
+    .option("--held", 'sign with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login"), instead of a local key')
     .option("-y, --yes", "sign without asking for confirmation")
-    .action(async (pendingId: string, opts: { registrar: string; key: string; keychain?: boolean; yes?: boolean }) => {
+    .action(async (pendingId: string, opts: { registrar: string; key?: string; keychain?: boolean; held?: boolean; yes?: boolean }) => {
       const status = await fetchPendingStatus(opts.registrar, pendingId);
 
       // F2 (confused deputy): nothing stops whoever proposed this from
@@ -98,6 +117,13 @@ export function registerOperationCommand(program: Command): void {
         return;
       }
 
+      if (opts.held) {
+        const session = requireSessionFor(status.did);
+        const outcome = await signAsHeld(opts.registrar, pendingId, status.digest, session.cookie);
+        reportOutcome(outcome);
+        return;
+      }
+      if (!opts.key) throw new Error("--key is required (or pass --held to sign with a registrar-held key via your logged-in session instead)");
       const key = await loadKey(opts.key, opts);
       const proof = await createProof(status.operation, key.publicKey, key.privateKey);
       const outcome = await contributeProof(opts.registrar, pendingId, proof);

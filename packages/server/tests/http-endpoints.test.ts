@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { createProof, generateKeypair, operationHash } from "@did-guardian/lib";
+import type { Operation } from "@did-guardian/lib";
 
 const PORT = 18799 + Math.floor(Math.random() * 1000);
 const BASE = `http://localhost:${PORT}`;
@@ -692,4 +693,204 @@ test("fix E: reissueLoginSecret ends the identity's other existing sessions, not
 
   const afterReissue = await fetch(`${BASE}/account`, { headers: { cookie: `gw_session=${staleCookie}` }, redirect: "manual" });
   assert.notEqual(afterReissue.status, 200, "the session that was already open before the reissue must be ended by it");
+});
+
+async function deactivate(name: string, cookie: string): Promise<void> {
+  const resp = await fetch(`${BASE}/account/tombstone`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${cookie}`, "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ confirm: name }),
+  });
+  assert.equal(resp.status, 302, "self-deactivation (N=0 guardians) must succeed");
+}
+
+test("item 1: deactivation ends login -- guardian-login and /authorize both refuse it afterward", async () => {
+  const name = uniqueName("deadlogin");
+  const { loginSecret } = await registerHeld(name);
+  const cookie = await loginAs(name, loginSecret);
+  await deactivate(name, cookie);
+
+  const loginAfter = await fetch(`${BASE}/guardian-login`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ name, login_secret: loginSecret, return_to: "/account" }),
+  });
+  assert.equal(cookieFrom(loginAfter), null, "the old login_secret must not work once deactivated (it's cleared, and refused even if it weren't)");
+
+  const client = await registerOidcClient();
+  const verifier = b64url(randomBytes(32));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const authorizeUrl = `${BASE}/authorize?${new URLSearchParams({ client_id: client.client_id, redirect_uri: "https://rp.example/cb", response_type: "code", scope: "openid", code_challenge: challenge, code_challenge_method: "S256" })}`;
+  const authorizeAttempt = await fetch(authorizeUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ name, login_secret: loginSecret, return_to: "/account" }),
+  });
+  assert.notEqual(authorizeAttempt.status, 302, "a deactivated identity must never reach a session/auth code through /authorize's own login step");
+});
+
+test("item 1: deactivation revokes outstanding OIDC access and refresh tokens, not just future logins", async () => {
+  const name = uniqueName("deadtok");
+  const { loginSecret } = await registerHeld(name);
+  const client = await registerOidcClient();
+
+  const verifier = b64url(randomBytes(32));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const authorizeUrl = `${BASE}/authorize?${new URLSearchParams({ client_id: client.client_id, redirect_uri: "https://rp.example/cb", response_type: "code", scope: "openid", code_challenge: challenge, code_challenge_method: "S256" })}`;
+  const loginResp = await fetch(authorizeUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ name, login_secret: loginSecret, return_to: "/account" }),
+  });
+  const loginCookie = cookieFrom(loginResp)!;
+  const consentResp = await fetch(authorizeUrl, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", cookie: `gw_session=${loginCookie}` },
+    redirect: "manual",
+    body: new URLSearchParams({ consent: "allow" }),
+  });
+  const code = new URL(consentResp.headers.get("location")!).searchParams.get("code")!;
+  const tokenResp = await fetch(`${BASE}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: "https://rp.example/cb", code_verifier: verifier, client_id: client.client_id }),
+  });
+  const tok = (await tokenResp.json()) as { access_token: string; refresh_token: string };
+
+  // A fresh session, used only to deactivate -- the one issued_as a
+  // side effect of /authorize above must die along with it too, but
+  // this exercises self-deactivation independently of that.
+  const deactivateCookie = await loginAs(name, loginSecret);
+  await deactivate(name, deactivateCookie);
+
+  const userinfoAfter = await fetch(`${BASE}/userinfo`, { headers: { authorization: `Bearer ${tok.access_token}` } });
+  assert.equal(userinfoAfter.status, 401, "an access token minted before deactivation must stop working at /userinfo afterward");
+
+  const refreshAfter = await fetch(`${BASE}/token`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: tok.refresh_token, client_id: client.client_id }),
+  });
+  assert.notEqual(refreshAfter.status, 200, "a refresh token issued before deactivation must not mint a fresh access token afterward");
+});
+
+test("item 1: a bearer-authenticated /register refuses once the guardian's own identity is deactivated", async () => {
+  const guardianName = uniqueName("deadguard");
+  const guardian = await registerHeld(guardianName);
+  const guardianCookie = await loginAs(guardianName, guardian.loginSecret);
+  const client = await registerOidcClient();
+  const tok = await getAccessToken(guardianName, guardian.loginSecret, client.client_id, "openid create:managed-identity");
+
+  await deactivate(guardianName, guardianCookie);
+
+  const registerAttempt = await fetch(`${BASE}/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${tok.access_token}` },
+    body: JSON.stringify({ name: uniqueName("managedbydead") }),
+  });
+  assert.equal(registerAttempt.status, 401, "a bearer token whose own subject has been deactivated must not be able to register a managed identity");
+});
+
+/** Adopts wardName as guard0's ward (N=1 guardian after confirmation) via the existing two-step adopt flow, both parties already registered/held. */
+async function adoptGuardian(guardianName: string, guardianCookie: string, wardName: string, wardCookie: string): Promise<void> {
+  const adopt = await fetch(`${BASE}/.well-known/guardian/${wardName}/adopt`, { method: "POST", headers: { cookie: `gw_session=${guardianCookie}` } });
+  const { pendingId } = (await adopt.json()) as { pendingId: string };
+  const pendingStatus = (await (await fetch(`${BASE}/.well-known/guardian/pending/${pendingId}`, { headers: { accept: "application/json" } })).json()) as { digest: string };
+  const confirm = await fetch(`${BASE}/.well-known/guardian/${wardName}/adopt/confirm`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${wardCookie}`, "content-type": "application/json" },
+    body: JSON.stringify({ pending_id: pendingId, digest: pendingStatus.digest }),
+  });
+  assert.equal(confirm.status, 200, "adopt/confirm-adopt must succeed to set up a guardian relationship");
+}
+
+test("item 3 (pending spec approval): /recover -- a single guardian (majority of 1) finalizes a held-ward recovery immediately and reissues a working login secret", async () => {
+  const guardianName = uniqueName("recovg");
+  const wardName = uniqueName("recovw");
+  const guardian = await registerHeld(guardianName);
+  const ward = await registerHeld(wardName);
+  const guardianCookie = await loginAs(guardianName, guardian.loginSecret);
+  const wardCookie = await loginAs(wardName, ward.loginSecret);
+  await adoptGuardian(guardianName, guardianCookie, wardName, wardCookie);
+
+  const recoverResp = await fetch(`${BASE}/.well-known/guardian/${wardName}/recover`, { method: "POST", headers: { cookie: `gw_session=${guardianCookie}` } });
+  assert.equal(recoverResp.status, 201);
+  const outcome = (await recoverResp.json()) as { status: string; login_secret?: string };
+  assert.equal(outcome.status, "finalized");
+  assert.ok(outcome.login_secret, "a finalized held-ward recovery must hand back a fresh login secret");
+
+  const doc = (await (await fetch(`${BASE}/.well-known/guardian/${wardName}`)).json()) as { verificationMethod: Array<{ publicKeyMultibase: string }> };
+  assert.equal(doc.verificationMethod.length, 1, "the recovery installs exactly one new key");
+
+  const oldSecretLogin = await fetch(`${BASE}/guardian-login`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ name: wardName, login_secret: ward.loginSecret, return_to: "/account" }),
+  });
+  assert.equal(cookieFrom(oldSecretLogin), null, "the ward's OLD login secret must be dead after a held-ward recovery");
+
+  const newSecretLogin = await fetch(`${BASE}/guardian-login`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    redirect: "manual",
+    body: new URLSearchParams({ name: wardName, login_secret: outcome.login_secret!, return_to: "/account" }),
+  });
+  assert.ok(cookieFrom(newSecretLogin), "the ward's NEW login secret, from the recovery, must actually work");
+});
+
+test("item 3 (pending spec approval): /recover refuses for a self-held (not registrar-held) ward", async () => {
+  const guardianName = uniqueName("recovg2");
+  const guardian = await registerHeld(guardianName);
+  const guardianCookie = await loginAs(guardianName, guardian.loginSecret);
+
+  // guard0 itself has no held key registered for a ward it doesn't actually guard -- any ward name works here, since the check is "is this ward registrar-held", which a nonexistent one also fails, just via a different, still-400, path.
+  const resp = await fetch(`${BASE}/.well-known/guardian/${uniqueName("noward")}/recover`, { method: "POST", headers: { cookie: `gw_session=${guardianCookie}` } });
+  assert.notEqual(resp.status, 201);
+});
+
+test("item 2 (held-identity signing from the CLI): propose --held and sign-as-self JSON round-trip a guardian-signed deactivate", async () => {
+  const guardianName = uniqueName("heldpropg");
+  const wardName = uniqueName("heldpropw");
+  const guardian = await registerHeld(guardianName);
+  const ward = await registerHeld(wardName);
+  const guardianCookie = await loginAs(guardianName, guardian.loginSecret);
+  const wardCookie = await loginAs(wardName, ward.loginSecret);
+  await adoptGuardian(guardianName, guardianCookie, wardName, wardCookie);
+
+  const wardLog = (await (await fetch(`${BASE}/.well-known/guardian/${wardName}/log`)).json()) as Operation[];
+  const prev = await operationHash(wardLog[wardLog.length - 1]);
+
+  // Item 2a: "propose as self" -- authenticated as the guardian (NOT
+  // the ward, matching the URL segment), no proof in the body at all.
+  // N=1 guardian, policy.recovery/deactivation default "majority"/
+  // "both" -- deactivation needs the ward's own key too (the default
+  // "both"), so this alone must only ever COLLECT, never finalize.
+  const proposeResp = await fetch(`${BASE}/.well-known/guardian/${wardName}/propose`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${guardianCookie}`, "content-type": "application/json" },
+    body: JSON.stringify({ operation: { type: "deactivate", prev } }),
+  });
+  assert.equal(proposeResp.status, 202, "one guardian's own held-key proof alone must not satisfy policy.deactivation.by \"both\"");
+  const proposed = (await proposeResp.json()) as { status: string; id: string };
+  assert.equal(proposed.status, "collecting");
+
+  // Item 2b: "sign as self" as JSON -- the ward, authenticated via its
+  // own session, co-signs the SAME pending item with its held key.
+  const status = (await (await fetch(`${BASE}/.well-known/guardian/pending/${proposed.id}`, { headers: { accept: "application/json" } })).json()) as { digest: string };
+  const signResp = await fetch(`${BASE}/.well-known/guardian/pending/${proposed.id}/sign-as-self`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${wardCookie}`, "content-type": "application/json" },
+    body: JSON.stringify({ digest: status.digest }),
+  });
+  assert.equal(signResp.status, 200, "the ward's own co-signature must be the one that finalizes it");
+  const signed = (await signResp.json()) as { status: string };
+  assert.equal(signed.status, "finalized");
+
+  const docAfter = (await (await fetch(`${BASE}/.well-known/guardian/${wardName}`)).json()) as { verificationMethod?: unknown[] };
+  assert.equal(docAfter.verificationMethod, undefined, "a deactivated identity resolves to a bare document with no verificationMethod");
 });

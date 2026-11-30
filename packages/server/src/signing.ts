@@ -65,6 +65,27 @@ export async function signAs(env: Env, auth: AuthenticatedRequest, did: Did, op:
   if (auth.identity !== did) throw new RegistrarError("REQ-10-13: a held key signs only on a request authenticated as that identity");
   const held = await getHeldKey(env, did);
   if (!held) throw new RegistrarError("this registrar does not hold a key for this identity");
+
+  // Item 4 (how-to review follow-up): the held_keys row's own key
+  // field can go stale -- a prior operation moved this identity's
+  // CURRENT keys away from it (a recovery with a local key this
+  // registrar never received, say) without ever replacing this row
+  // (that only happens when the SAME flow that caused it also calls
+  // replaceHeldKey, e.g. rotateHeldKey/recoverHeldWard) -- the row's
+  // own login_secret can stay perfectly valid regardless (a separate
+  // credential, checked nowhere near here), so this is deliberately
+  // NOT "delete the row": that would end login too, for no reason
+  // tied to what this function actually does. Refuse cleanly here
+  // instead of producing a signature that checkAcceptance would just
+  // reject anyway, with a far less useful error.
+  const log = await getLog(env, did);
+  if (log.length > 0) {
+    const verified = await verifyLog(did, log);
+    if (verified.result === "valid" && !verified.state!.keys.includes(held.public_key as Key)) {
+      throw new RegistrarError("this registrar's held key for this identity is no longer current -- it was rotated away from elsewhere, and this registrar never received the replacement");
+    }
+  }
+
   return proofFromHeldKey(env, held, op);
 }
 

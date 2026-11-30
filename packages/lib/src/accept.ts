@@ -220,25 +220,43 @@ export interface RequestContext {
   authenticatedAs: Did | null;
   /** Every identity whose registrar-held key produced a proof ON `candidate` for this request -- never counting `attestation`, which REQ-10-9 governs separately. */
   registrarProofs: Did[];
+  /**
+   * Item 3 (r8, how-to review follow-up: held-ward recovery -- pending
+   * the user's approval of the spec amendment this unblocks): asserts
+   * that `did`'s own current keys (before `candidate`) already
+   * included one this registrar holds, and this registrar generated
+   * the new key `candidate` installs -- the two preconditions REQ-10-13
+   * case 3 adds, beyond `authenticatedAs` itself naming a guardian or
+   * successor with standing (REQ-10-6, checkAcceptance's own REQ-10-7
+   * job, not re-checked here). Only ever consulted for an `update`
+   * where `authenticatedAs` is some OTHER identity than `did` -- case
+   * 1 already covers `authenticatedAs === did`.
+   */
+  recoveringHeldWard?: boolean;
 }
 
 /**
- * REQ-10-13/REQ-10-14 (r7b): whether this registrar's own use of its
- * held keys, within the one request that produced `candidate`, stayed
- * inside the bounds those two requirements set. A held key may sign
- * for its own identity when the request is authenticated as it, or
- * for the `create` of that identity in the request that creates it --
- * nothing else. Returns a rejection reason, or undefined if every
- * registrar-held proof the request produced was allowed. `request`
- * omitted entirely means this isn't being checked (the pre-r7b
- * behavior, where this registrar's own signing discipline was trusted
- * rather than verified against an explicit record of what it did).
+ * REQ-10-13/REQ-10-14 (r7b; item 3 per r8): whether this registrar's
+ * own use of its held keys, within the one request that produced
+ * `candidate`, stayed inside the bounds those two requirements set. A
+ * held key may sign for its own identity when the request is
+ * authenticated as it, for the `create` of that identity in the
+ * request that creates it, or (REQ-10-13 case 3) for an `update` of
+ * that identity installing a registrar-generated key when the
+ * identity was already registrar-held and the request is authenticated
+ * as some other identity (`recoveringHeldWard`) -- nothing else.
+ * Returns a rejection reason, or undefined if every registrar-held
+ * proof the request produced was allowed. `request` omitted entirely
+ * means this isn't being checked (the pre-r7b behavior, where this
+ * registrar's own signing discipline was trusted rather than verified
+ * against an explicit record of what it did).
  */
 export function checkHeldKeyUsage(did: Did, candidate: Operation, request: RequestContext | undefined): string | undefined {
   if (!request) return undefined;
   const allowed = new Set<Did>();
   if (request.authenticatedAs) allowed.add(request.authenticatedAs);
   if (candidate.type === "create") allowed.add(did);
+  if (candidate.type === "update" && request.authenticatedAs && request.authenticatedAs !== did && request.recoveringHeldWard) allowed.add(did);
   const extra = request.registrarProofs.filter((d) => !allowed.has(d));
   if (extra.length > 0) {
     return `REQ-10-13/REQ-10-14: this request produced registrar-held proofs for ${extra.join(", ")}, not allowed for a request authenticated as ${request.authenticatedAs ?? "no identity"}`;

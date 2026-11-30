@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { anchorOf, createProof, generateKeypair, operationHash, parseDid, sortProofs, verifyLog } from "@did-guardian/lib";
 import type { AcceptWardOp, AddGuardianOp, CreateOp, DeactivateOp, Did, Entry, UpdateOp } from "@did-guardian/lib";
-import { confirmAdopt, confirmKeyIsCurrent, fetchLog, fetchPendingStatus, proposeAdopt, submitOperation } from "../registrar-client.js";
+import { confirmAdopt, confirmKeyIsCurrent, fetchLog, fetchPendingStatus, proposeAdopt, proposeAsHeld, recoverHeld, submitOperation } from "../registrar-client.js";
 import { loadKey, saveKey, type StoredKey } from "../keystore.js";
 import { loadSession, requireSessionFor } from "../state.js";
 import { confirmYesNo as confirm } from "../confirm.js";
@@ -25,6 +25,15 @@ async function printOrSubmit(did: Did, op: UpdateOp | DeactivateOp, submit?: boo
   console.log("");
   if (result.accepted) {
     console.log("Submitted and accepted.");
+    // Item 5 (how-to review follow-up): present exactly when this
+    // submission just finalized a guardian-approved recovery for a
+    // registrar-held ward -- shown once, here, never retrievable
+    // again.
+    if (result.login_secret) {
+      console.log("");
+      console.log(`New login secret for ${did} (shown once -- copy it now and pass it to the owner out of band):`);
+      console.log(result.login_secret);
+    }
   } else {
     // C-5 (audit): a rejection must not exit 0 -- scripts/automation
     // calling this command can only tell success from failure by the
@@ -188,12 +197,40 @@ export function registerGuardianCommand(program: Command): void {
   guardian
     .command("recover <ward-did> <guardian-did>")
     .description("guardian-initiated key rotation (an update, approved via policy.recovery) -- replaces the ward's key, never needs the ward's own key")
-    .requiredOption("--guardian-key <label>", "the signing guardian's saved key")
+    .option("--guardian-key <label>", "the signing guardian's saved key")
     .option("--keychain", "look up the guardian key in the OS keychain instead of a local file")
-    .option("--new-key <label>", "an existing saved key to install as the ward's new key (default: generate and save a fresh one under \"<ward-did>-recovered-<timestamp>\")")
-    .option("--submit", "actually submit the signed operation to the registrar (default: print it only)")
+    .option("--new-key <label>", "an existing saved key to install as the ward's new key (default: generate and save a fresh one under \"<ward-did>-recovered-<timestamp>\") -- ignored with --held, where the registrar always generates it")
+    .option("--submit", "actually submit the signed operation to the registrar (default: print it only) -- ignored with --held, which always proposes")
     .option("--force", "overwrite an existing saved key under the generated default label, if one is somehow already there")
-    .action(async (wardDid: Did, guardianDid: Did, opts: { guardianKey: string; keychain?: boolean; newKey?: string; submit?: boolean; force?: boolean }) => {
+    .option(
+      "--held",
+      'for a REGISTRAR-HELD ward only (item 3, pending the spec amendment to REQ-10-13/10-14/§12 -- ask your registrar operator whether it has been approved and deployed): propose this, signed with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login <guardian-did>"); the registrar generates the ward\'s new key itself. Finalizes immediately if that alone is enough, otherwise prints a pending id for other guardians to co-sign.',
+    )
+    .action(async (wardDid: Did, guardianDid: Did, opts: { guardianKey?: string; keychain?: boolean; newKey?: string; submit?: boolean; force?: boolean; held?: boolean }) => {
+      if (opts.held) {
+        const session = requireSessionFor(wardDid);
+        if (session.did !== guardianDid) {
+          throw new Error(`logged in as ${session.did}, not ${guardianDid} -- run "did-guardian login ${guardianDid} --login-secret <secret>" first.`);
+        }
+        const outcome = await recoverHeld(wardDid, session.cookie);
+        if (outcome.status === "finalized") {
+          console.log(`Finalized -- ${wardDid} has a new, registrar-generated key.`);
+          if (outcome.login_secret) {
+            console.log("");
+            console.log(`New login secret for ${wardDid} (shown once -- copy it now and pass it to the owner out of band):`);
+            console.log(outcome.login_secret);
+          }
+        } else {
+          console.log(`Proposed -- not yet enough approvals (${outcome.reason ?? "waiting on more signers"}).`);
+          if (outcome.id) {
+            console.log(`Pending id: ${outcome.id}`);
+            console.log(`Every other required signer runs: did-guardian operation sign ${outcome.id} --registrar ${parseDid(wardDid).domain} --held (if also registrar-held) or --key <label>`);
+          }
+        }
+        return;
+      }
+
+      if (!opts.guardianKey) throw new Error("--guardian-key is required (or pass --held to propose with a registrar-held key via your logged-in session instead, for a registrar-held ward)");
       const { log, state } = await currentState(wardDid);
       const guardianKey = await loadKey(opts.guardianKey, opts);
       await confirmKeyIsCurrent(guardianDid, guardianKey.publicKey);
@@ -238,26 +275,58 @@ export function registerGuardianCommand(program: Command): void {
   guardian
     .command("deactivate <ward-did> <guardian-did>")
     .description("guardian-signed deactivation (approved via policy.deactivation) -- permanent, never reversible")
-    .requiredOption("--guardian-key <label>", "the signing guardian's saved key")
+    .option("--guardian-key <label>", "the signing guardian's saved key")
     // C-3 (audit): policy.deactivation.by defaults to "both" (one
     // current key AND enough guardian approvals, REQ-6-11) -- this
     // command used to sign with the guardian's key alone, which can
     // never satisfy "both" or "self". --ward-key is optional because
     // "guardians"-only policies don't need it, but there's no way to
-    // succeed under the default policy without it.
-    .option("--ward-key <label>", "the ward's own current key -- needed whenever policy.deactivation.by is \"both\" (the default), \"self\", or \"either\"")
+    // succeed under the default policy without it. "either" is NOT in
+    // this list (how-to review follow-up, item 5): it means the
+    // guardian's OWN approval already suffices on its own, same as
+    // "guardians" -- only "both"/"self" ever actually require it.
+    .option("--ward-key <label>", "the ward's own current key -- needed whenever policy.deactivation.by is \"both\" (the default) or \"self\"")
     .option("--keychain", "look up every key in the OS keychain instead of local files")
-    .option("--submit", "actually submit the signed operation to the registrar (default: print it only)")
+    .option("--held", 'propose this, signed with the registrar-held key for whichever identity you\'re logged in as ("did-guardian login <guardian-did>"), instead of --guardian-key -- finalizes immediately if that alone is enough, otherwise prints a pending id for other guardians to co-sign ("operation sign --held" or with local keys)')
+    .option("--submit", "actually submit the signed operation to the registrar (default: print it only) -- ignored with --held, which always proposes")
     .option("-y, --yes", "skip the confirmation prompt when submitting")
-    .action(async (wardDid: Did, guardianDid: Did, opts: { guardianKey: string; wardKey?: string; keychain?: boolean; submit?: boolean; yes?: boolean }) => {
-      const { log, state } = await currentState(wardDid);
+    .action(async (wardDid: Did, guardianDid: Did, opts: { guardianKey?: string; wardKey?: string; keychain?: boolean; held?: boolean; submit?: boolean; yes?: boolean }) => {
+      const { log } = await currentState(wardDid);
+      const base: Omit<DeactivateOp, "proof"> = { type: "deactivate", prev: await operationHash(log[log.length - 1]) };
+
+      if (opts.held) {
+        const session = requireSessionFor(wardDid);
+        if (session.did !== guardianDid) {
+          throw new Error(`logged in as ${session.did}, not ${guardianDid} -- run "did-guardian login ${guardianDid} --login-secret <secret>" first.`);
+        }
+        console.log(`This will propose, signed as ${guardianDid}, permanently deactivating ${wardDid}:`);
+        console.log(JSON.stringify(base, null, 2));
+        if (!(await confirm("Propose this deactivation?", opts.yes))) {
+          console.log("Not proposed.");
+          process.exitCode = 1;
+          return;
+        }
+        const outcome = await proposeAsHeld(wardDid, base, session.cookie);
+        if (outcome.status === "finalized") {
+          console.log(`Finalized -- ${wardDid} is now deactivated.`);
+        } else {
+          console.log(`Proposed -- not yet enough approvals (${outcome.reason ?? "waiting on more signers"}).`);
+          if (outcome.id) {
+            console.log(`Pending id: ${outcome.id}`);
+            console.log(`Every other required signer runs: did-guardian operation sign ${outcome.id} --registrar ${parseDid(wardDid).domain} --held (if also registrar-held) or --key <label>`);
+          }
+        }
+        return;
+      }
+
+      if (!opts.guardianKey) throw new Error("--guardian-key is required (or pass --held to propose with a registrar-held key via your logged-in session instead)");
+      const { state } = await currentState(wardDid);
       const guardianKey = await loadKey(opts.guardianKey, opts);
       await confirmKeyIsCurrent(guardianDid, guardianKey.publicKey);
       const deactivationBy = state.policy.deactivation?.by ?? "both";
       if (!opts.wardKey && (deactivationBy === "both" || deactivationBy === "self")) {
         throw new Error(`${wardDid}'s policy.deactivation.by is "${deactivationBy}", which requires one of the ward's own current keys too -- pass --ward-key.`);
       }
-      const base: Omit<DeactivateOp, "proof"> = { type: "deactivate", prev: await operationHash(log[log.length - 1]) };
       const proofs = [await createProof(base, guardianKey.publicKey, guardianKey.privateKey)];
       if (opts.wardKey) {
         const wardKey = await loadKey(opts.wardKey, opts);

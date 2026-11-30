@@ -19,8 +19,20 @@
 </section>
 <div class='container docs-body'>
 <aside class='toc-sidebar'>
-  <button class='toc-toggle' id='toc-toggle'>On this page <i class='ph ph-caret-down'></i></button>
-  <nav id='TableOfContents'></nav>
+  <div class='toc-block' id='toc-block'>
+    <button class='toc-toggle' id='toc-toggle'>On this page <i class='ph ph-caret-down'></i></button>
+    <nav id='TableOfContents'></nav>
+  </div>
+  <details class='guides-nav' id='guides-nav' open>
+    <summary class='sidebar-heading'>How-to guides <i class='ph ph-caret-down'></i></summary>
+    <ul class='toc'>
+      <li><a href='/docs/how-to/'>Get started</a></li>
+      <li><a href='/docs/how-to/ai-agent-identity/'>Give an AI agent an identity</a></li>
+      <li><a href='/docs/how-to/custom-oidc-login/'>Sign in with custom OIDC</a></li>
+      <li><a href='/docs/how-to/self-host/'>Self-host a registrar</a></li>
+      <li><a href='/docs/how-to/recover-lost-key/'>Recover after a lost key</a></li>
+    </ul>
+  </details>
 </aside>
 <main class='content'>
 <article class='prose' ht-content='markdown:page.content'></article>
