@@ -33,6 +33,19 @@ jobs:
         working-directory: packages/server
       - run: npm test --workspace=packages/server
 
+  cli:
+    name: packages/cli (build + journey tests against a local wrangler dev)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci
+      - run: npm run build --workspace=packages/lib
+      - run: npm test --workspace=packages/cli
+
   website-sync:
     name: website (derived files stay in sync with their source)
     runs-on: ubuntu-latest

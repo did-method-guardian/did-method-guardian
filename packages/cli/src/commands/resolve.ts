@@ -15,15 +15,15 @@ import { filePinStore } from "../state.js";
  * treat as fatal (different identity, or rolled back/forked);
  * advances the pin itself on anything else.
  */
-async function reportPin(did: Did, log: Log, store: PinStore): Promise<boolean> {
+async function reportPin(did: Did, log: Log, store: PinStore, quiet = false): Promise<boolean> {
   const result = await checkPin(did, log, store);
   switch (result.status) {
     case "new":
-      console.log(`First resolution of ${did} -- pinned anchor ${result.current.anchor}, version ${result.current.version}.`);
+      if (!quiet) console.log(`First resolution of ${did} -- pinned anchor ${result.current.anchor}, version ${result.current.version}.`);
       await result.advance();
       return false;
     case "same-identity":
-      console.log(`${did}: matches the pin from the anchor seen before.`);
+      if (!quiet) console.log(`${did}: matches the pin from the anchor seen before.`);
       await result.advance();
       return false;
     case "different-identity":
@@ -40,11 +40,11 @@ async function reportPin(did: Did, log: Log, store: PinStore): Promise<boolean> 
 }
 
 /** Wraps a LogResolver so every cross-log fetch it makes (guardians, successor, the attestation's root) is pinned too, not only the target DID resolve() is called with directly. */
-function pinningResolver(base: LogResolver, store: PinStore, sawFailure: { value: boolean }): LogResolver {
+function pinningResolver(base: LogResolver, store: PinStore, sawFailure: { value: boolean }, quiet: boolean): LogResolver {
   return async (did: Did) => {
     const log = await base(did);
     if (!log) return undefined;
-    if (await reportPin(did, log, store)) sawFailure.value = true;
+    if (await reportPin(did, log, store, quiet)) sawFailure.value = true;
     return log;
   };
 }
@@ -64,9 +64,15 @@ export function registerResolveCommand(program: Command): void {
       // fetched here, not through resolveLog below) -- every OTHER log
       // this resolution touches (guardians, successor, the
       // attestation's root) goes through the wrapped resolver instead,
-      // so it's pinned too, in every mode, including --json.
-      if (await reportPin(did, log, store)) sawFailure.value = true;
-      const resolveLog = pinningResolver(makeLiveResolver(), store, sawFailure);
+      // so it's pinned too, in every mode, including --json -- only
+      // the SUCCESS-case console.log lines are quieted by --json
+      // (its own documented "skip the report lines"), never the pin
+      // store's own advance()/record side effect, and never a
+      // different-identity/rolled-back-or-forked failure, which is
+      // the only explanation --json's own caller gets for why there's
+      // no document at all.
+      if (await reportPin(did, log, store, Boolean(opts.json))) sawFailure.value = true;
+      const resolveLog = pinningResolver(makeLiveResolver(), store, sawFailure, Boolean(opts.json));
 
       // REQ-11-9: passing this DID's own recorded pin into resolve()
       // itself (rather than only reportPin's separate, parallel check
