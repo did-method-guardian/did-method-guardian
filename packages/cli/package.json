@@ -15,7 +15,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json && chmod +x dist/src/index.js",
-    "test": "npm run build && node --test --test-concurrency=1 dist/tests"
+    "test": "npm run build && node --test --test-concurrency=1 \"dist/tests/*.test.js\""
   },
   "dependencies": {
     "@did-guardian/lib": "^1.0.0",

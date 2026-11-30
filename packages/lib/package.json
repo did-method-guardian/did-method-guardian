@@ -14,7 +14,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "npm run build && node --test dist/tests"
+    "test": "npm run build && node --test \"dist/tests/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

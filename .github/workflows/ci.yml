@@ -29,6 +29,7 @@ jobs:
           node-version: "22"
           cache: npm
       - run: npm ci
+      - run: npm run build --workspace=packages/lib
       - run: npx tsc --noEmit
         working-directory: packages/server
       - run: npm test --workspace=packages/server
