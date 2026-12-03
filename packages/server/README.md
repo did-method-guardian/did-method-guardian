@@ -6,7 +6,7 @@ The reference, self-hostable registrar + OIDC provider + email proxy for the [`d
 
 A single Cloudflare Worker implementing:
 - **The registrar**: `GET /.well-known/guardian/:name[/log]`, `POST /.well-known/guardian/:name/operations` -- the method-required surface every conformant registrar exposes ([REQ-10-1](https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-10-1)) -- plus `POST /register`, this registrar's own convenience for a server-generated key (a registrar-profile feature, not part of the method itself).
-- **An OIDC provider**: authorization code + mandatory PKCE, refresh tokens, revocation, JWT ID tokens, JWKS, discovery, and self-service dynamic client registration (`POST /oauth/register-client`, RFC 7591) -- "Sign in with did:guardian" for any relying party.
+- **An OIDC provider**: authorization code + mandatory PKCE, refresh tokens, revocation, JWT ID tokens, JWKS, discovery, and self-service dynamic client registration (`POST /oauth/register-client`, RFC 7591) -- "Sign in with did:guardian" for any relying party. Access tokens are always signed with ML-DSA-44 (RFC 9964). ID tokens are signed with ES256 (the default) or ML-DSA-44, as each client chooses with `id_token_signed_response_alg`. See [Post-quantum security](https://guardianspec.org/docs/post-quantum/).
 - **An account dashboard** (`GET /account`): a real page for a person to log in and manage their own identity directly -- activity, guardians, connected apps, key rotation, deactivation.
 - **An admin console** (`GET /admin`): for the root identity specifically -- lists every account on this deployment, creates new ones, and manages registered OAuth clients. A guardian can't be set at creation time here either -- its own cooperation can't be assumed -- add one afterward through the adopt flow, same as any other account. Useful on any deployment, but the only way to create accounts on a **closed** one (`REGISTRATION_MODE=closed`), which blocks anonymous public self-service at `/register`.
 - **Email proxying**: receive-and-forward (not mailbox hosting) for `name@your-domain`, plus the outbound forwarding-verification send that goes with it, via a configurable provider -- never locked to one vendor (see §5 below).
@@ -30,6 +30,12 @@ npm run db:migrate:remote
 ```
 npx wrangler secret put KEY_ENCRYPTION_KEY   # 32 random bytes, base64 -- e.g. `openssl rand -base64 32`
 ```
+
+`KEY_ENCRYPTION_KEY` encrypts every held private key and OIDC signing key with AES-256-GCM. Never change it. A changed key makes every stored private key unreadable, and the error names both key ids. Rotation is not supported yet.
+
+`wrangler.jsonc` sets `"compatibility_flags": ["webcrypto_modern_algorithms"]`. Keep it: it gives the registrar the runtime's built-in ML-DSA-44. Without it, the registrar falls back to pure JavaScript ML-DSA-44, which works but uses more CPU.
+
+Optional `vars`: `PBKDF2_ITERATIONS` (default 100,000, which fits the Workers Free plan; OWASP recommends 600,000 on a paid plan; values below 100,000 are rejected) and `OIDC_ES256` (set to `"disabled"` to sign every ID token with ML-DSA-44 and remove the ES256 key from the JWKS).
 
 Set `REGISTRAR_DOMAIN` in `wrangler.jsonc`'s `vars` to your actual domain (e.g. `acme.com`). Every identity this instance creates will be `did:guardian:<your-domain>:<name>`.
 

@@ -104,14 +104,14 @@
       "id": "REQ-5-8",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-5-8",
       "section": "5.3 Keys",
-      "text": "A key *MUST* be a P-256 public key encoded as a [Multikey](https://www.w3.org/TR/controller-document/#Multikey): the bytes `0x80 0x24` (the unsigned-varint encoding of [multicodec](https://github.com/multiformats/multicodec) `0x1200`), followed by the 33-byte compressed point, encoded as base58btc with the multibase prefix `z`.",
+      "text": "A key *MUST* be a public key of a key type in Table 1, encoded as a [Multikey](https://www.w3.org/TR/controller-document/#Multikey): the header bytes (the unsigned-varint encoding of the [multicodec](https://github.com/multiformats/multicodec) code), followed by the public key, encoded with the multibase prefix. The encoding *MUST* be canonical: decoding the key and encoding the result again produces the same string. The key type of a key is given by its multibase prefix and its multicodec code.",
       "tests": []
     },
     {
       "id": "REQ-5-9",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-5-9",
       "section": "5.3 Keys",
-      "text": "The compressed point *MUST* decode to a point on the P-256 curve.",
+      "text": "The public key after the header bytes *MUST* have the key length in Table 1.\n\nA later version of this specification can add key types to Table 1. A verifier reports an operation that contains a key of a type it does not implement as unsupported ([REQ-8-1](#req-8-1)).",
       "tests": []
     },
     {
@@ -125,22 +125,26 @@
       "id": "REQ-5-11",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-5-11",
       "section": "5.4 Proofs",
-      "text": "Each proof *MUST* contain exactly these members:\n\n| Member | Value |\n|---|---|\n| `type` | `\"DataIntegrityProof\"` |\n| `cryptosuite` | `\"ecdsa-jcs-2019\"` |\n| `verificationMethod` | `did:key:<key>#<key>` |\n| `proofPurpose` | `\"capabilityInvocation\"` |\n| `proofValue` | the signature |",
+      "text": "Each proof *MUST* contain exactly these members:\n\n| Member | Value |\n|---|---|\n| `type` | `\"DataIntegrityProof\"` |\n| `cryptosuite` | the cryptosuite of the key type of the signer's key in Table 1 |\n| `verificationMethod` | `did:key:<key>#<key>` |\n| `proofPurpose` | `\"capabilityInvocation\"` |\n| `proofValue` | the signature |",
       "tests": []
     },
     {
       "id": "REQ-5-12",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-5-12",
       "section": "5.4 Proofs",
-      "text": "Proofs *MUST* be created and verified with the `ecdsa-jcs-2019` cryptosuite ([W3C Data Integrity ECDSA Cryptosuites v1.0](https://www.w3.org/TR/vc-di-ecdsa/)), as follows:\n\n1. The secured document is the operation with the `proof` and `attestation` members removed.\n2. The proof configuration is the proof with the `proofValue` member removed.\n3. The signed data is the SHA-256 digest of the canonical proof configuration, followed by the SHA-256 digest of the canonical secured document.\n4. The signature is an ECDSA P-256 signature over the signed data, using SHA-256.\n5. `proofValue` is the 64-byte signature value, R followed by S, encoded as base58btc with the multibase prefix `z`.",
-      "tests": []
+      "text": "Proofs *MUST* be created and verified with the `mldsa44-jcs-2024` cryptosuite ([W3C Quantum-Resistant Cryptosuites v1.0](https://www.w3.org/TR/vc-di-quantum-resistant-1.0/)), as follows:\n\n1. The secured document is the operation with the `proof` and `attestation` members removed.\n2. The proof configuration is the proof with the `proofValue` member removed.\n3. The signed data is the SHA-256 digest of the canonical proof configuration, followed by the SHA-256 digest of the canonical secured document.\n4. The signature is an ML-DSA-44 signature over the signed data, created with ML-DSA.Sign and verified with ML-DSA.Verify ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), with an empty context string.\n5. `proofValue` is the signature, encoded as base64url without padding with the multibase prefix `u`.",
+      "tests": [
+        "packages/lib/tests/w3c-mldsa44.test.ts"
+      ]
     },
     {
       "id": "REQ-5-13",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-5-13",
       "section": "5.4 Proofs",
-      "text": "The signature *MUST* use the low-S form. A verifier *MUST* reject a signature whose S value is greater than half the order of the P-256 curve.",
-      "tests": []
+      "text": "The signature in `proofValue` *MUST* have the signature length in Table 1, and its encoding *MUST* be canonical: decoding it and encoding the result again produces the same string. A verifier *MUST* reject any other `proofValue`.",
+      "tests": [
+        "packages/lib/tests/crypto.test.ts"
+      ]
     },
     {
       "id": "REQ-5-14",
@@ -538,7 +542,7 @@
       "id": "REQ-8-1",
       "anchor": "https://guardianspec.org/docs/did-guardian-spec-v1.0.0/#req-8-1",
       "section": "8. Verification",
-      "text": "A verifier *MUST* verify the log of a DID by the following steps, and report one of three results. An operation is **unsupported** if the state's `critical` before it, or the operation's `critical`, names an extension that the verifier does not implement, or if its `type`, or the `cryptosuite` of one of its proofs, has a value that the verifier does not implement. The verifier processes operations in order and stops at the first operation that is unsupported or that fails a step. Within one operation, the unsupported conditions are checked before the steps. It reports **unsupported** or **invalid** for that operation, or **valid** if no operation stops it. A verifier *MUST NOT* treat an unsupported log as valid.\n\n1. The log is a non-empty array of operations.\n2. The first operation is a `create` whose `did` equals the DID.\n3. Each later operation's `prev` equals the operation hash of the operation before it.\n4. No operation follows a state in which `deactivated` is `true`.\n5. For each operation in order:\n   1. The operation conforms to Sections [5](#5-encoding) and [7](#7-operations).\n   2. Every proof is valid ([REQ-5-14](#req-5-14)) and comes from a permitted key ([REQ-7-5](#req-7-5)).\n   3. The approvals meet the rule in [REQ-7-6](#req-7-6), evaluated against the state before the operation.\n   4. Apply the operation to the state, and check that the result conforms to [Section 6](#6-state).",
+      "text": "A verifier *MUST* verify the log of a DID by the following steps, and report one of three results. An operation is **unsupported** if the state's `critical` before it, or the operation's `critical`, names an extension that the verifier does not implement, or if its `type`, the `cryptosuite` of one of its proofs, or the key type of a key in it ([REQ-5-8](#req-5-8)), has a value that the verifier does not implement. The verifier processes operations in order and stops at the first operation that is unsupported or that fails a step. Within one operation, the unsupported conditions are checked before the steps. It reports **unsupported** or **invalid** for that operation, or **valid** if no operation stops it. A verifier *MUST NOT* treat an unsupported log as valid.\n\n1. The log is a non-empty array of operations.\n2. The first operation is a `create` whose `did` equals the DID.\n3. Each later operation's `prev` equals the operation hash of the operation before it.\n4. No operation follows a state in which `deactivated` is `true`.\n5. For each operation in order:\n   1. The operation conforms to Sections [5](#5-encoding) and [7](#7-operations).\n   2. Every proof is valid ([REQ-5-14](#req-5-14)) and comes from a permitted key ([REQ-7-5](#req-7-5)).\n   3. The approvals meet the rule in [REQ-7-6](#req-7-6), evaluated against the state before the operation.\n   4. Apply the operation to the state, and check that the result conforms to [Section 6](#6-state).",
       "tests": []
     },
     {

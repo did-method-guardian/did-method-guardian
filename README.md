@@ -8,6 +8,10 @@ The identifier is domain-first, isomorphic to `did:web`'s convention (`did:web:<
 
 This git repository contains a TypeScript reference implementation (`packages/lib`), a self-hostable registrar + OIDC provider + account dashboard (`packages/server`), a command-line tool (`packages/cli`, `@did-guardian/cli` on npm), a set of interoperability test fixtures (`interop_tests`), and the specification's website (`website`).
 
+## Post-quantum
+
+did:guardian v1.0.0 is post-quantum. Every key in the method is an ML-DSA-44 key ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), every proof uses the W3C `mldsa44-jcs-2024` cryptosuite, and every hash is SHA-256. The reference registrar signs every OIDC access token with ML-DSA-44. ID tokens use ML-DSA-44 or ES256, as each client chooses. Only FIPS-approved algorithms are used. See [Post-quantum security](https://guardianspec.org/docs/post-quantum/) for what each part uses and how to check it.
+
 ## Motivation
 
 Every identity method examined while designing this had no native concept of one party holding standing custodial responsibility for another's keys -- recovering them, or acting on that identity's behalf, when the identity itself can't. `did:guardian` was built specifically because an increasing number of identities -- autonomous agents, accounts an organization holds on someone's behalf, a person's accounts under a domain they don't fully control -- need recoverable, group-governable custodial oversight as a first-class protocol property, not something bolted on by whoever happens to operate the registrar.
@@ -37,7 +41,7 @@ A fresh deployment generates a keypair for this identity automatically. An opera
 
 **If you forget this password**, there's no self-service recovery flow for it (it's the one credential with no guardian or admin-console path back in) -- reset it directly:
 
-1. Generate a new secret and its stored hash, matching `hashPassword`'s scheme (`packages/server/src/secretBox.ts`): PBKDF2-HMAC-SHA256, 100,000 iterations, a random 16-byte salt, stored as `pbkdf2$<iterations>$<salt b64>$<hash b64>`. Any language with PBKDF2 support works; this doesn't have to run inside the Worker.
+1. Generate a new secret and its stored hash, matching `hashPassword`'s scheme (`packages/server/src/secretBox.ts`): PBKDF2-HMAC-SHA256, at least 100,000 iterations (your `PBKDF2_ITERATIONS`, if set), a random 16-byte salt, stored as `pbkdf2$<iterations>$<salt b64>$<hash b64>`. Any language with PBKDF2 support works; this doesn't have to run inside the Worker.
 2. `UPDATE held_keys SET login_secret_hash = '<the stored hash>' WHERE did = 'did:guardian:<your-domain>'` against your D1 database (`wrangler d1 execute <your-db> --remote --command "..."`).
 3. Save the new secret somewhere durable immediately -- a password manager, not a browser's save-password prompt, since this credential has no recovery path if it's lost again. `ROOT_WARD_LOGIN_SECRET` doesn't need to change for this to work; the stored hash is independent of it once the one-time lazy upgrade has already happened.
 

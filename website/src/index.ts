@@ -22,6 +22,7 @@ const MARKDOWN_TWIN_PATHS = new Set([
   "/docs/how-to/custom-oidc-login/",
   "/docs/how-to/recover-lost-key/",
   "/docs/how-to/self-host/",
+  "/docs/post-quantum/",
   "/docs/prior-art/",
   "/docs/registrar/",
   // MARKDOWN_TWIN_PATHS:END

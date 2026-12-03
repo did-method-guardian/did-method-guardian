@@ -118,6 +118,8 @@ A relying party no longer needs this registrar's operator to hand-insert an `oid
 { "redirect_uris": ["https://app.example.com/callback"], "client_name": "Example App", "token_endpoint_auth_method": "client_secret_basic" }
 ```
 
+The request may also set `id_token_signed_response_alg` to `"ES256"` or `"ML-DSA-44"`. It chooses the algorithm of this client's ID tokens (§5.7). The default is `"ES256"`, because most relying-party libraries cannot verify ML-DSA-44 yet. When the operator has set `OIDC_ES256` to `"disabled"`, the default is `"ML-DSA-44"` and `"ES256"` is refused. Any other value returns `400` with `"error": "invalid_client_metadata"`. The registration response and `GET /oauth/register-client/<client_id>` both return the client's `id_token_signed_response_alg`.
+
 Returns `client_id` (and `client_secret`, unless `token_endpoint_auth_method` was `"none"` -- a public client, e.g. a mobile app or SPA, which authenticates with PKCE alone), plus a `registration_access_token` for `GET /oauth/register-client/<client_id>` (RFC 7592's read operation; update/delete aren't implemented yet). Both the issued `client_secret` and `registration_access_token` are shown exactly once, at registration time, the same convention every other one-time secret in this registrar already follows.
 
 ### 5.2 Consent
@@ -130,11 +132,13 @@ Mandatory for every client, confidential or public -- the OAuth 2.1 baseline. `/
 
 ### 5.4 Tokens, refresh, and revocation
 
-The `authorization_code` grant now always returns a `refresh_token` alongside the access/id tokens (`id`/`access` tokens: 1 hour; refresh tokens: 30 days). `grant_type=refresh_token` rotates on every use -- the presented token is marked spent and a new one issued in its place, sharing the same underlying "family." Presenting an already-rotated-away token again (something a legitimate client never does) is treated as evidence of theft: the entire family is revoked, not just the one request denied.
+The `authorization_code` grant now always returns a `refresh_token` alongside the access/id tokens (`id`/`access` tokens: 1 hour; refresh tokens: 30 days). Access and ID tokens are signed JWTs (§5.7). Refresh tokens are opaque 256-bit random values. `grant_type=refresh_token` rotates on every use -- the presented token is marked spent and a new one issued in its place, sharing the same underlying "family." Presenting an already-rotated-away token again (something a legitimate client never does) is treated as evidence of theft: the entire family is revoked, not just the one request denied.
 
 `POST /revoke` (RFC 7009) takes `{ token, token_type_hint? }`. A refresh token is revoked directly; an access/id token (otherwise a stateless, unrevokable JWT) has its `jti` added to a small blocklist that `/userinfo` checks going forward. Revocation is idempotent and always returns `200` regardless of whether the token was recognized, per RFC 7009 §2.2 -- never a way to probe which tokens exist.
 
 Client authentication (where a client has a secret at all) accepts either `Authorization: Basic` or a `client_secret` body parameter, at both `/token` grant types.
+
+Client secrets, registration access tokens and refresh tokens are 256-bit random values. The registrar stores only their SHA-256 digests and compares them in constant time.
 
 ### 5.5 `/userinfo` claims, and what's in the `id_token` itself
 
@@ -166,6 +170,25 @@ async function loginWithGuardian(identifier, redirectUri) {
 
 `login_hint` (the standard OIDC authentication request parameter, already handled by `/authorize`) carries just the name part through to the registrar's login form -- the person never has to type the domain part twice in two different shapes.
 
+### 5.7 Token signing, JWKS and discovery metadata
+
+The registrar signs JWTs with two algorithms. See [Post-quantum security](/docs/post-quantum/) for the reasons.
+
+| Token | Algorithm |
+|---|---|
+| Access token, including a token-exchange token (§10) | Always ML-DSA-44 |
+| ID token | The client's `id_token_signed_response_alg` (§5.1): `ES256` or `ML-DSA-44` |
+
+ML-DSA-44 tokens follow [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964): `alg` is `"ML-DSA-44"`, the signature uses an empty context string, and the public key is a JWK with `"kty": "AKP"` and the key in `pub`. ES256 tokens use a JWK with `"kty": "EC"` and `"crv": "P-256"`. Every token header carries the `kid` of its key.
+
+The registrar accepts only ML-DSA-44 access tokens, its own and those of federated registrars (§9). A relying party that validates access tokens itself needs a JOSE library that supports ML-DSA-44.
+
+`/.well-known/jwks.json` publishes one key per algorithm the registrar offers: an AKP key for ML-DSA-44 and an EC key for ES256. `/.well-known/openid-configuration` lists `"id_token_signing_alg_values_supported": ["ML-DSA-44", "ES256"]`.
+
+**`OIDC_ES256`.** A `wrangler.jsonc` var, `"enabled"` by default. Set to `"disabled"`, it removes ES256 entirely: discovery lists only `["ML-DSA-44"]`, the JWKS has only the ML-DSA-44 key, every ID token is ML-DSA-44 (including for a client that registered ES256 earlier), and a registration that asks for ES256 is refused.
+
+**Signing keys.** The registrar generates one signing key per algorithm on first use and stores it in the `oidc_signing_keys` table, one row per algorithm. The ML-DSA-44 private key is stored as a 32-byte seed. Each private key is encrypted with `KEY_ENCRYPTION_KEY` (§7), bound to its algorithm and public key.
+
 ## 6. Email forwarding
 
 `POST .../email` (set up forwarding), `GET /verify-email` (confirm a forwarding address). See `packages/server/src/email.ts`.
@@ -179,6 +202,12 @@ Every provider except one is a plain `(apiKey, opts) -> Response` function using
 ## 7. Login secret
 
 `POST .../login-secret` (reissue a lost or leaked one). See `packages/server/src/profile.ts`'s `reissueLoginSecret`.
+
+**Hashing.** The registrar hashes login secrets and passwords with PBKDF2-HMAC-SHA256 and a 16-byte random salt. The stored form is `pbkdf2$<iterations>$<salt b64>$<hash b64>`. The iteration count is `PBKDF2_ITERATIONS`, a `wrangler.jsonc` var. The default is 100,000, which fits the Workers Free plan's 10 ms CPU limit. OWASP recommends 600,000, which suits a paid plan. Values below 100,000 are rejected. Each stored hash records its own count. On a successful login, a hash with fewer iterations than the current count is hashed again. The root identity's `ROOT_WARD_LOGIN_SECRET` is hashed the same way.
+
+**Held keys at rest.** The registrar stores each held private key as a 32-byte ML-DSA-44 seed, encrypted with AES-256-GCM under `KEY_ENCRYPTION_KEY` (32 random bytes, base64). The stored value is `v1.<key id>.<iv>.<ciphertext>`. The key id is the first 8 bytes of the SHA-256 digest of `KEY_ENCRYPTION_KEY`, in hex. The IV is 12 random bytes, new for each encryption. Each value is bound, as GCM additional data, to its DID and public key; an OIDC signing key is bound to its algorithm and public key (§5.7). A ciphertext moved to another row fails to decrypt.
+
+A changed `KEY_ENCRYPTION_KEY` makes every stored private key unreadable. The error names both key ids: the one the value was encrypted under and the current one. Rotation of `KEY_ENCRYPTION_KEY` is not supported yet.
 
 ## 8. Account dashboard
 
@@ -209,7 +238,7 @@ The guardian is derived from a validated access token's `sub`, never a client-su
 
 A platform wanting to use this needs its OIDC client (§5.1) and a token for the acting human carrying `create:managed-identity` -- normally obtained the same way any other scope is, through that human's `/authorize` consent. A client that only ever needs this occasionally can request it alongside `openid` at ordinary login time, store the resulting refresh token (§5.4), and mint a fresh access token on demand rather than redirecting through a fresh interactive consent on every single creation.
 
-**The guardian's identity doesn't have to live on this same registrar.** A platform may legitimately onboard a human whose did:guardian identity is hosted elsewhere entirely -- their access token is then issued by *that* registrar, not this one, and a registrar can only verify a JWT signed with a key it actually holds. `FEDERATED_TRUSTED_ISSUERS` (an operator-configured, comma-separated allowlist of other registrar domains) opts this in explicitly: an access token whose `iss` matches a trusted peer is verified against *that peer's* `/.well-known/jwks.json` (fetched fresh, matched by `kid`), never assumed valid just because it claims a trusted domain. An issuer that's neither this registrar itself nor an explicitly trusted peer is rejected outright -- closed by default, the same posture every other access-control decision in this spec takes. `jti`-based revocation (§5.4) is only checked for this registrar's tokens; a federated peer's revocation state isn't visible here, the same limitation any JWT-based federation has without a shared introspection endpoint, bounded by the token's short TTL.
+**The guardian's identity doesn't have to live on this same registrar.** A platform may legitimately onboard a human whose did:guardian identity is hosted elsewhere entirely -- their access token is then issued by *that* registrar, not this one, and a registrar can only verify a JWT signed with a key it actually holds. `FEDERATED_TRUSTED_ISSUERS` (an operator-configured, comma-separated allowlist of other registrar domains) opts this in explicitly: an access token whose `iss` matches a trusted peer is verified against *that peer's* `/.well-known/jwks.json` (fetched fresh, matched by `kid`), never assumed valid just because it claims a trusted domain. As with this registrar's own tokens, only an ML-DSA-44 access token is accepted (§5.7). An issuer that's neither this registrar itself nor an explicitly trusted peer is rejected outright -- closed by default, the same posture every other access-control decision in this spec takes. `jti`-based revocation (§5.4) is only checked for this registrar's tokens; a federated peer's revocation state isn't visible here, the same limitation any JWT-based federation has without a shared introspection endpoint, bounded by the token's short TTL.
 
 ## 10. Delegation-chain tokens (token exchange)
 

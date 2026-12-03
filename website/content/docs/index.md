@@ -121,7 +121,7 @@ Names are scoped to the registrar that issued them. The same name can exist, as 
 
 
 
-**The reference library** (`packages/lib`). A portable implementation of the method's cryptographic and verification logic, such as signing and verifying operations, replaying a log into current state, checking threshold rules. Implemented in TypeScript, using only Web Crypto, so it runs in Node, in a browser, or in serverless infrastructure like Cloudflare Workers.
+**The reference library** (`packages/lib`). A portable implementation of the method's cryptographic and verification logic, such as signing and verifying operations, replaying a log into current state, checking threshold rules. Implemented in TypeScript. It uses the runtime's Web Crypto ML-DSA-44 where it exists and `@noble/post-quantum` elsewhere, so it runs in Node, in a browser, or in serverless infrastructure like Cloudflare Workers.
 
 
 
@@ -138,5 +138,6 @@ Names are scoped to the registrar that issued them. The same name can exist, as 
 - [**Get Started**](/docs/how-to/): a quickstart (create an identity, resolve it, add a guardian) plus task-oriented how-to guides -- give an AI agent a revocable identity, sign in via custom OIDC, self-host a registrar, recover after a lost key.
 - [**Prior art and comparisons**](/docs/prior-art/): how did:guardian relates to did:webvh, KERI's delegated AIDs, the Sovrin Guardianship Task Force's work, and ERC-4337 social recovery -- and when each fits better.
 - [**The formal specification**](/docs/did-guardian-spec-v1.0.0/): the normative, complete definition of the method. It contains each operation and signature rule, and the edge cases around them.
+- [**Post-quantum security**](/docs/post-quantum/): every proof and access token is signed with ML-DSA-44. This page lists the algorithm each part uses and how to check it.
 - [**The registrar API spec**](/docs/registrar/): everything the reference registrar adds beyond the method, including the OIDC provider, the account dashboard, the agent-identity API, etc.
 - [**The GitHub repository**](https://github.com/did-method-guardian/did-method-guardian): source for the method's reference library, the reference registrar, and this website.

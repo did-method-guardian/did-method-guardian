@@ -22,7 +22,7 @@ The reference registrar is an OpenID Connect provider. Any relying party that su
 
 ## What you need
 
-- A relying party that supports the authorization code flow, PKCE with `S256`, and ES256-signed ID tokens.
+- A relying party that supports the authorization code flow, PKCE with `S256`, and ID tokens signed with ES256 or ML-DSA-44.
 - The relying party's callback URL.
 - A did:guardian identity on the registrar, with its login secret.
 
@@ -33,6 +33,8 @@ curl https://guardianspec.org/.well-known/openid-configuration
 ```
 
 The issuer is `https://guardianspec.org`. The response lists `"code_challenge_methods_supported": ["S256"]` and `"scopes_supported": ["openid", "email", "create:managed-identity"]`.
+
+It also lists `"id_token_signing_alg_values_supported": ["ML-DSA-44", "ES256"]`. A registrar whose operator disabled ES256 lists only `["ML-DSA-44"]`.
 
 ## 2. Register an OAuth client
 
@@ -51,6 +53,7 @@ curl -X POST https://guardianspec.org/oauth/register-client \
   "redirect_uris": ["https://your-app.example.com/oauth/callback"],
   "client_name": "My App",
   "token_endpoint_auth_method": "client_secret_basic",
+  "id_token_signed_response_alg": "ES256",
   "registration_access_token": "...",
   "registration_client_uri": "https://guardianspec.org/oauth/register-client/...",
   "client_secret": "..."
@@ -61,7 +64,30 @@ Save `client_secret` and `registration_access_token`. Each is shown once.
 
 For a mobile app or single-page app with no server, add `"token_endpoint_auth_method": "none"` to the request. The response then has no `client_secret`, and the client authenticates with PKCE alone.
 
-To read the registration later, send `GET` to `registration_client_uri` with `Authorization: Bearer <registration_access_token>`.
+To read the registration later, send `GET` to `registration_client_uri` with `Authorization: Bearer <registration_access_token>`. The response includes `id_token_signed_response_alg`.
+
+### Choose the ID token algorithm
+
+Each client chooses how its ID tokens are signed, with `id_token_signed_response_alg` ([RFC 7591](https://www.rfc-editor.org/rfc/rfc7591)):
+
+| Value | Algorithm | When to use it |
+|---|---|---|
+| `"ES256"` | ECDSA P-256 | The default. Most relying-party libraries support it. It is not post-quantum. |
+| `"ML-DSA-44"` | ML-DSA-44 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964)) | Your library can verify ML-DSA-44. It is post-quantum. |
+
+To request ML-DSA-44, add it to the registration request:
+
+```bash {linenos=false}
+curl -X POST https://guardianspec.org/oauth/register-client \
+  -H "Content-Type: application/json" \
+  -d '{"redirect_uris": ["https://your-app.example.com/oauth/callback"], "client_name": "My App", "id_token_signed_response_alg": "ML-DSA-44"}'
+```
+
+The response returns `"id_token_signed_response_alg": "ML-DSA-44"`. A value other than `"ES256"` or `"ML-DSA-44"` is refused with `400` and `"error": "invalid_client_metadata"`.
+
+An operator can set `OIDC_ES256` to `"disabled"`. That registrar then signs every ID token with ML-DSA-44, its default is ML-DSA-44, and it refuses a registration that asks for ES256.
+
+Access tokens are always signed with ML-DSA-44, whatever the client chooses. See [Post-quantum security](/docs/post-quantum/).
 
 ## 3. Configure the relying party
 
@@ -100,7 +126,9 @@ The token response contains an `id_token`, an `access_token`, and a `refresh_tok
 
 ## Validate tokens
 
-- Verify the signature with the keys at `https://guardianspec.org/.well-known/jwks.json`. The algorithm is ES256.
+- Verify the signature with the keys at `https://guardianspec.org/.well-known/jwks.json`. Select the key by the `kid` in the token header. The JWKS has an ML-DSA-44 key (`"kty": "AKP"`, `"alg": "ML-DSA-44"`, public key in `pub`) and, unless the operator disabled ES256, an ES256 key (`"kty": "EC"`, `"crv": "P-256"`).
+- An ID token's `alg` is the client's `id_token_signed_response_alg`. Reject a token whose `alg` is not the one you registered.
+- An access token's `alg` is always `ML-DSA-44`, with an empty context string. To validate access tokens yourself, use a JOSE library that supports ML-DSA-44. Otherwise, send the access token to `/userinfo` and let the registrar check it.
 - Check that `iss` is the issuer and `aud` is your `client_id`. If you sent a `resource` parameter at `/authorize`, `aud` is that resource instead.
 - Send only the `access_token` as a bearer token. Access tokens carry `"typ": "access"`. The registrar's endpoints reject an ID token.
 
@@ -111,6 +139,8 @@ The token response contains an `id_token`, an `access_token`, and a `refresh_tok
 - **No `email` claim.** Request the `email` scope, and set up and verify email forwarding for the identity on the account dashboard.
 - **The relying party expects an email as the subject.** `sub` is always the DID. Map users by `email`, or invite the identity by hand in the relying party.
 - **Signed in as the wrong identity.** Sign out at `/account`, or have the relying party send `login_hint`. The registrar shows the login form when the hint doesn't match the current session.
+- **The library rejects the ID token's algorithm.** Your library cannot verify the registered algorithm. Register a new client with `"id_token_signed_response_alg": "ES256"`, if the registrar offers it, or use a library that supports ML-DSA-44.
+- **`invalid_client_metadata` at registration.** `id_token_signed_response_alg` must be `"ML-DSA-44"` or `"ES256"`. A registrar with ES256 disabled accepts only `"ML-DSA-44"`.
 - **`prompt` has no effect.** The registrar ignores the `prompt` parameter.
 
 ## Next steps

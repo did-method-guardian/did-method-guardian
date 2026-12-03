@@ -111,13 +111,23 @@ npx wrangler secret put KEY_ENCRYPTION_KEY
 npx wrangler secret put ROOT_WARD_LOGIN_SECRET
 ```
 
-For `KEY_ENCRYPTION_KEY`, enter 32 random bytes in base64. Generate them with `openssl rand -base64 32`. The registrar uses this key to encrypt every held key and the OIDC signing key. Store it safely and never change it. A changed key makes all of that data unreadable.
+For `KEY_ENCRYPTION_KEY`, enter 32 random bytes in base64. Generate them with `openssl rand -base64 32`. The registrar uses this key to encrypt every held key and each OIDC signing key with AES-256-GCM. Store it safely and never change it. A changed key makes all of that data unreadable. Rotation is not supported yet. Each stored value names the key it was encrypted under by a key id, the first 8 bytes of the key's SHA-256 digest in hex. If the key has changed, the error names both key ids.
 
 For `ROOT_WARD_LOGIN_SECRET`, enter a password for the root identity. Set it before the first registration. See [The root identity](#the-root-identity).
 
-The registrar hashes passwords and login secrets with PBKDF2-HMAC-SHA256 at 100,000 iterations. That cost fits the Workers Free plan, which allows 10 ms of CPU per request. On a paid plan, raise it to the OWASP recommendation by adding `"PBKDF2_ITERATIONS": "600000"` to `vars` in `wrangler.jsonc` and deploying again. Each stored hash records its own count, so existing passwords keep working after a change. The registrar rejects values below 100,000.
+The registrar hashes passwords and login secrets with PBKDF2-HMAC-SHA256 at 100,000 iterations. That cost fits the Workers Free plan, which allows 10 ms of CPU per request. On a paid plan, raise it to the OWASP recommendation by adding `"PBKDF2_ITERATIONS": "600000"` to `vars` in `wrangler.jsonc` and deploying again. Each stored hash records its own count, so existing passwords keep working after a change. At the next successful login, a hash with a lower count is hashed again with the new count. The registrar rejects values below 100,000.
 
-You don't need to set `OIDC_SIGNING_KEY`. The registrar generates its OIDC signing key on first use and stores it encrypted in D1.
+The registrar generates its OIDC signing keys on first use, one per algorithm, and stores them encrypted in D1. You don't set them.
+
+Access tokens are always signed with ML-DSA-44. ID tokens are signed with ES256 or ML-DSA-44, as each client chooses at registration. ES256 is the default, because most relying-party libraries cannot verify ML-DSA-44 yet. To offer only ML-DSA-44, add this to `vars` and deploy again:
+
+```jsonc {linenos=false}
+"OIDC_ES256": "disabled"
+```
+
+The JWKS and discovery then list only the ML-DSA-44 key, every ID token is ML-DSA-44, and a client registration that asks for ES256 is refused. See [Post-quantum security](/docs/post-quantum/).
+
+`wrangler.jsonc` already sets `"compatibility_flags": ["webcrypto_modern_algorithms"]`. Keep it. It gives the registrar the runtime's built-in ML-DSA-44, which costs about 0.15 to 0.25 ms of CPU per signature. Without it, the registrar falls back to a pure JavaScript ML-DSA-44. That works, but uses more CPU.
 
 ## 6. Check the deployment
 

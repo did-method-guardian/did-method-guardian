@@ -685,6 +685,7 @@ body.page-docs .nav-login:hover {
 }
 .tilt-1 { transform: rotate(-1.2deg); }
 .tilt-2 { transform: rotate(1deg) translateY(16px); }
+.tilt-3 { transform: rotate(-0.6deg) translateY(6px); }
 .feature-field {
   border-radius: 4px;
   padding: 32px 28px;
@@ -708,6 +709,9 @@ body.page-docs .nav-login:hover {
 }
 .feature-sky {
   background: linear-gradient(160deg, var(--sky), color-mix(in srgb, var(--sky) 70%, var(--paper)));
+}
+.feature-butter {
+  background: linear-gradient(160deg, var(--butter), color-mix(in srgb, var(--butter) 70%, var(--paper)));
 }
 
 /* Sage band */
