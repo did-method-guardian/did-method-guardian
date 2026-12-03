@@ -50,7 +50,7 @@ async function installRecoveredKeyIfPending(env: Env, id: string, wardDid: Did):
   if (!recoveryKey) return undefined;
   await replaceHeldKey(env, wardDid, recoveryKey.public_key, recoveryKey.private_key_enc);
   const loginSecret = randomSecret();
-  await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(loginSecret));
+  await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(env, loginSecret));
   await deletePendingRecoveryKey(env, id);
   return loginSecret;
 }

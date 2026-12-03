@@ -115,6 +115,8 @@ For `KEY_ENCRYPTION_KEY`, enter 32 random bytes in base64. Generate them with `o
 
 For `ROOT_WARD_LOGIN_SECRET`, enter a password for the root identity. Set it before the first registration. See [The root identity](#the-root-identity).
 
+The registrar hashes passwords and login secrets with PBKDF2-HMAC-SHA256 at 100,000 iterations. That cost fits the Workers Free plan, which allows 10 ms of CPU per request. On a paid plan, raise it to the OWASP recommendation by adding `"PBKDF2_ITERATIONS": "600000"` to `vars` in `wrangler.jsonc` and deploying again. Each stored hash records its own count, so existing passwords keep working after a change. The registrar rejects values below 100,000.
+
 You don't need to set `OIDC_SIGNING_KEY`. The registrar generates its OIDC signing key on first use and stores it encrypted in D1.
 
 ## 6. Check the deployment

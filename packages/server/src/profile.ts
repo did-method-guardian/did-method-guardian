@@ -82,10 +82,10 @@ export async function registerIdentity(env: Env, name: string, options: { public
     let loginSecret: string | undefined;
     let loginSecretHash: string | null = null;
     if (options.password) {
-      loginSecretHash = await hashPassword(options.password);
+      loginSecretHash = await hashPassword(env, options.password);
     } else {
       loginSecret = randomSecret();
-      loginSecretHash = await hashPassword(loginSecret);
+      loginSecretHash = await hashPassword(env, loginSecret);
     }
     await insertHeldKey(env, {
       did,
@@ -220,10 +220,10 @@ export async function registerManagedIdentity(
   let loginSecret: string | undefined;
   let loginSecretHash: string;
   if (options.password) {
-    loginSecretHash = await hashPassword(options.password);
+    loginSecretHash = await hashPassword(env, options.password);
   } else {
     loginSecret = randomSecret();
-    loginSecretHash = await hashPassword(loginSecret);
+    loginSecretHash = await hashPassword(env, loginSecret);
   }
   await insertHeldKey(env, {
     did,
@@ -248,11 +248,11 @@ export async function reissueLoginSecret(env: Env, did: Did, password?: string):
   // access, not just change what a future login needs.
   await deleteAllLoginSessionsForWard(env, did);
   if (password) {
-    await setHeldKeyLoginSecretHash(env, did, await hashPassword(password));
+    await setHeldKeyLoginSecretHash(env, did, await hashPassword(env, password));
     return undefined;
   }
   const secret = randomSecret();
-  await setHeldKeyLoginSecretHash(env, did, await hashPassword(secret));
+  await setHeldKeyLoginSecretHash(env, did, await hashPassword(env, secret));
   return secret;
 }
 
@@ -361,7 +361,7 @@ export async function recoverHeldWard(env: Env, auth: AuthenticatedRequest, ward
     // it directly here instead.
     await replaceHeldKey(env, wardDid, newKeypair.publicKey, privateKeyEnc);
     const loginSecret = randomSecret();
-    await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(loginSecret));
+    await setHeldKeyLoginSecretHashForRecovery(env, wardDid, await hashPassword(env, loginSecret));
     return { status: "finalized", login_secret: loginSecret };
   }
 

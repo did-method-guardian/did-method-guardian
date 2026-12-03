@@ -263,7 +263,7 @@ export async function submitOperation(env: Env, did: Did, candidate: Operation):
       // the ward's own for a self-rotation, never anyone else's.
       if (await getHeldKey(env, did)) {
         newLoginSecret = randomSecret();
-        await setHeldKeyLoginSecretHashForRecovery(env, did, await hashPassword(newLoginSecret));
+        await setHeldKeyLoginSecretHashForRecovery(env, did, await hashPassword(env, newLoginSecret));
       }
     }
   }

@@ -1,3 +1,5 @@
+import type { Env } from "./env.js";
+
 // AES-GCM encryption at rest for operational private keys, using the
 // deployment's own KEY_ENCRYPTION_KEY secret. Same approach zz's own worker
 // already uses for OAuth tokens -- not invented fresh here, just self-
@@ -39,31 +41,38 @@ export function randomSecret(): string {
   return toBase64(crypto.getRandomValues(new Uint8Array(32))).replace(/[+/=]/g, "");
 }
 
-// A human-chosen password needs real key stretching -- unlike randomSecret
-// above, it doesn't start with 256 bits of entropy, so a single unsalted
-// SHA-256 (hashSecret) would be brute-forceable/rainbow-tableable against a
-// database leak. PBKDF2-HMAC-SHA256, salted per-password. Confirmed against
-// Cloudflare's own Workers runtime docs that PBKDF2 is supported by
-// crypto.subtle.deriveBits -- no new dependency needed.
+// A human-chosen password needs key stretching: it doesn't start with 256
+// bits of entropy, so a single unsalted SHA-256 (hashSecret) could be
+// brute-forced after a database leak. PBKDF2-HMAC-SHA256 with a random
+// 16-byte salt per password, using Web Crypto's deriveBits.
 //
-// Stored as `pbkdf2$<iterations>$<salt b64>$<hash b64>` -- a different
-// shape than hashSecret's own bare 64-hex-char digest, so verifyCredential
-// below can tell the two apart from the stored string alone with no schema
-// change: an existing row's randomSecret-issued hash (today's only format)
-// keeps verifying exactly as it always has, forever, without a migration.
-// Confirmed live (not just reasoned about): 300,000 iterations (~29ms in a
-// local Node benchmark) reliably exceeded the actual deployed Worker's CPU
-// budget and crashed the request -- Cloudflare's Free plan caps CPU time
-// at 10ms per request, and there's other real work (DID signing, JSON) in
-// the same request alongside this. 100,000 scales down to roughly a third
-// of that measured time, leaving headroom; re-benchmark before raising it.
-const PBKDF2_ITERATIONS = 100_000;
+// Stored as `pbkdf2$<iterations>$<salt b64>$<hash b64>`. Each hash records
+// its own iteration count, so changing PBKDF2_ITERATIONS never breaks an
+// existing password; the new count applies to passwords set afterwards.
+//
+// The default is 100,000 so the registrar runs on the Workers Free plan,
+// which allows 10 ms of CPU per request: 300,000 iterations (about 29 ms)
+// failed there. OWASP recommends 600,000 for PBKDF2-HMAC-SHA256; an
+// operator on a paid plan should set PBKDF2_ITERATIONS to that.
+export const DEFAULT_PBKDF2_ITERATIONS = 100_000;
 
-export async function hashPassword(password: string): Promise<string> {
+/** The iteration count for new password hashes: PBKDF2_ITERATIONS if set, else the default. Never below the default. */
+export function pbkdf2Iterations(env: Pick<Env, "PBKDF2_ITERATIONS">): number {
+  const raw = env.PBKDF2_ITERATIONS?.trim();
+  if (!raw) return DEFAULT_PBKDF2_ITERATIONS;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < DEFAULT_PBKDF2_ITERATIONS) {
+    throw new Error(`PBKDF2_ITERATIONS must be a whole number of at least ${DEFAULT_PBKDF2_ITERATIONS}; got "${raw}"`);
+  }
+  return n;
+}
+
+export async function hashPassword(env: Pick<Env, "PBKDF2_ITERATIONS">, password: string): Promise<string> {
+  const iterations = pbkdf2Iterations(env);
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations: PBKDF2_ITERATIONS }, key, 256);
-  return `pbkdf2$${PBKDF2_ITERATIONS}$${toBase64(salt)}$${toBase64(bits)}`;
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: salt as BufferSource, iterations }, key, 256);
+  return `pbkdf2$${iterations}$${toBase64(salt)}$${toBase64(bits)}`;
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
@@ -73,7 +82,7 @@ function constantTimeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-/** Verifies a login secret against a stored hash in either format -- see hashPassword's own comment for why both exist indefinitely. */
+/** Verifies a login secret against a stored hash: a PBKDF2 hash at its recorded iteration count, or a bare SHA-256 hex digest. */
 export async function verifyCredential(plaintext: string, stored: string): Promise<boolean> {
   if (stored.startsWith("pbkdf2$")) {
     const parts = stored.split("$");

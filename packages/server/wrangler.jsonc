@@ -35,7 +35,10 @@
     // self-service at /register, while the admin console (/admin, gated to
     // the root identity -- see ROOT_WARD_LOGIN_SECRET below) still creates
     // accounts for other people or agents.
-    // "REGISTRATION_MODE": "closed"
+    // "REGISTRATION_MODE": "closed",
+    // Password hashing cost. The default, 100000, fits the Workers Free
+    // plan's 10 ms CPU limit. On a paid plan, use 600000.
+    // "PBKDF2_ITERATIONS": "600000"
   },
   // Daily reminder sweep for still-collecting proposals (task #113) --
   // noon UTC, an arbitrary but fixed daily time, nothing protocol-level

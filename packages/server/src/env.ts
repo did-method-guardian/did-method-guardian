@@ -9,6 +9,11 @@ export interface Env {
   RATE_LIMIT_KV?: KVNamespace;
   KEY_ENCRYPTION_KEY: string; // base64, 32 bytes, AES-GCM -- set via `wrangler secret put`
   REGISTRAR_DOMAIN: string; // e.g. "guardianspec.org"
+  // PBKDF2-HMAC-SHA256 iterations for new password hashes (secretBox.ts).
+  // Unset means 100,000, which fits the Workers Free plan's 10 ms CPU
+  // limit. On a paid plan, set 600000 (OWASP's recommendation). Values
+  // below 100,000 are rejected.
+  PBKDF2_ITERATIONS?: string;
   // Comma-separated registrar domains whose own access tokens this
   // instance accepts at bearer-token-gated endpoints (verifyAccessToken),
   // not just its own -- the Managed Identity API's own real need: a
