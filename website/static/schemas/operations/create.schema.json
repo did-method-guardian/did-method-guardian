@@ -7,7 +7,7 @@
   "properties": {
     "type": { "const": "create" },
     "did": { "type": "string", "pattern": "^did:guardian:[a-z0-9-]+(\\.[a-z0-9-]+)+(:[a-z0-9-]{3,32})?$", "description": "REQ-7-7/REQ-7-8: the DID of the identity this creates." },
-    "keys": { "type": "array", "items": { "type": "string", "pattern": "^z[1-9A-HJ-NP-Za-km-z]{46,50}$" }, "minItems": 1, "maxItems": 8, "uniqueItems": true, "description": "REQ-7-8: sets the initial `keys` -- 1 to 8 distinct Multikey strings (REQ-6-1/REQ-5-8)." },
+    "keys": { "type": "array", "items": { "type": "string", "pattern": "^u[A-Za-z0-9_-]{1752}$" }, "minItems": 1, "maxItems": 8, "uniqueItems": true, "description": "REQ-7-8: sets the initial `keys` -- 1 to 8 distinct Multikey strings (REQ-6-1/REQ-5-8)." },
     "guardians": { "type": "array", "items": { "$ref": "../entry.schema.json" }, "maxItems": 32, "description": "REQ-7-8: sets the initial `guardians` -- 0 to 32 entries with distinct DIDs (REQ-6-1)." },
     "successor": { "oneOf": [{ "$ref": "../entry.schema.json" }, { "type": "null" }], "description": "REQ-7-8: sets the initial `successor`." },
     "policy": { "$ref": "../policy.schema.json", "description": "REQ-7-8: sets the initial `policy`." },

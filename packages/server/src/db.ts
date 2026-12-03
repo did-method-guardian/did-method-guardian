@@ -104,6 +104,11 @@ export async function setHeldKeyLoginSecretHash(env: Env, did: string, hash: str
   await env.DB.prepare("UPDATE held_keys SET login_secret_hash = ?, must_change_password = 0 WHERE did = ?").bind(hash, did).run();
 }
 
+/** Replaces a login secret hash with a stronger hash of the same secret, only if it is still `oldHash` (so a password set meanwhile is never overwritten). Leaves must_change_password as it is. */
+export async function upgradeLoginSecretHash(env: Env, did: string, oldHash: string, newHash: string): Promise<void> {
+  await env.DB.prepare("UPDATE held_keys SET login_secret_hash = ? WHERE did = ? AND login_secret_hash = ?").bind(newHash, did, oldHash).run();
+}
+
 /** Post-recovery login secret reissue (user-decided design, 2026-11-23): registrar.ts's own submitOperation calls this, never the ward, so must_change_password is set rather than cleared -- see HeldKeyRow's own comment. */
 export async function setHeldKeyLoginSecretHashForRecovery(env: Env, did: string, hash: string): Promise<void> {
   await env.DB.prepare("UPDATE held_keys SET login_secret_hash = ?, must_change_password = 1 WHERE did = ?").bind(hash, did).run();
@@ -234,6 +239,8 @@ export interface OidcClientRow {
   created_at: string;
   /** 0/1 (SQLite has no real boolean). Whether this client may authenticate as a "trusted client acting on a ward's behalf" (clientAuth.ts) -- login-secret reissue, rotate, tombstone, relinquish, remove, adopt, take-custody. Always 0 for a dynamically self-registered client (insertOidcClient never mentions this column, so SQLite's own column default applies); settable only by a direct operator DB write, never through any endpoint. */
   trusted: number;
+  /** The algorithm of this client's ID tokens. Access tokens are always ML-DSA-44. */
+  id_token_signed_response_alg: "ML-DSA-44" | "ES256";
 }
 
 export async function getOidcClient(env: Env, clientId: string): Promise<OidcClientRow | null> {
@@ -258,7 +265,7 @@ export async function deleteOidcClient(env: Env, clientId: string): Promise<void
 /** `trusted` is deliberately not a parameter here -- every insert through this function (only ever dynamic self-registration, oidc.ts) gets SQLite's own column default (0, untrusted). Marking a client trusted is only ever a direct operator DB write. */
 export async function insertOidcClient(env: Env, row: Omit<OidcClientRow, "trusted">): Promise<void> {
   await env.DB.prepare(
-    "INSERT INTO oidc_clients (client_id, client_secret_hash, redirect_uris, name, token_endpoint_auth_method, registration_access_token_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO oidc_clients (client_id, client_secret_hash, redirect_uris, name, token_endpoint_auth_method, registration_access_token_hash, created_at, id_token_signed_response_alg) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
   )
     .bind(
       row.client_id,
@@ -268,6 +275,7 @@ export async function insertOidcClient(env: Env, row: Omit<OidcClientRow, "trust
       row.token_endpoint_auth_method,
       row.registration_access_token_hash,
       row.created_at,
+      row.id_token_signed_response_alg,
     )
     .run();
 }
@@ -413,19 +421,21 @@ export async function isJtiRevoked(env: Env, jti: string): Promise<boolean> {
 }
 
 export interface SigningKeyRow {
+  alg: "ML-DSA-44" | "ES256";
   kid: string;
   public_key: string;
   private_key_enc: string;
 }
 
-export async function getSigningKey(env: Env): Promise<SigningKeyRow | null> {
-  const row = await env.DB.prepare("SELECT kid, public_key, private_key_enc FROM oidc_signing_key WHERE id = 1").first<SigningKeyRow>();
+export async function getSigningKey(env: Env, alg: SigningKeyRow["alg"]): Promise<SigningKeyRow | null> {
+  const row = await env.DB.prepare("SELECT alg, kid, public_key, private_key_enc FROM oidc_signing_keys WHERE alg = ?").bind(alg).first<SigningKeyRow>();
   return row ?? null;
 }
 
+/** Inserts the key for its algorithm unless one exists already (two first requests can race); the caller re-reads the stored row. */
 export async function insertSigningKey(env: Env, row: SigningKeyRow & { created_at: string }): Promise<void> {
-  await env.DB.prepare("INSERT INTO oidc_signing_key (id, kid, public_key, private_key_enc, created_at) VALUES (1, ?, ?, ?, ?)")
-    .bind(row.kid, row.public_key, row.private_key_enc, row.created_at)
+  await env.DB.prepare("INSERT OR IGNORE INTO oidc_signing_keys (alg, kid, public_key, private_key_enc, created_at) VALUES (?, ?, ?, ?, ?)")
+    .bind(row.alg, row.kid, row.public_key, row.private_key_enc, row.created_at)
     .run();
 }
 

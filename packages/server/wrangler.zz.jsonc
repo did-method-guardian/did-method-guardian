@@ -8,6 +8,10 @@
   "name": "zz-guardian-server",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-19",
+  // Enables Web Crypto ML-DSA-44 (FIPS 204), used for every did:guardian proof and
+  // access token. Without it the registrar falls back to pure-JS ML-DSA, which
+  // works but costs more CPU per request.
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   "d1_databases": [
     { "binding": "DB", "database_name": "zz-guardian", "database_id": "651d3286-cf1f-4e57-a9fb-7d237e8d8174", "migrations_dir": "migrations" }
   ],

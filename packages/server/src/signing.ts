@@ -3,7 +3,7 @@
 // more than one identity in one request apart from the attestation.
 import { createAttestation, createProof, operationHash, verifyLog, type CreateOp, type DataIntegrityProof, type Did, type Key } from "@did-guardian/lib";
 import { getHeldKey, getLog, type HeldKeyRow } from "./db.js";
-import { decryptSecret } from "./secretBox.js";
+import { decryptSecret, heldKeyContext } from "./secretBox.js";
 import { didFor, type Env } from "./env.js";
 import { RegistrarError } from "./registrarError.js";
 import { readCookie, resolveSession } from "./login.js";
@@ -90,7 +90,7 @@ export async function signAs(env: Env, auth: AuthenticatedRequest, did: Did, op:
 }
 
 async function proofFromHeldKey(env: Env, held: HeldKeyRow, op: object): Promise<DataIntegrityProof> {
-  const privateKey = await decryptSecret(held.private_key_enc, env.KEY_ENCRYPTION_KEY);
+  const privateKey = await decryptSecret(held.private_key_enc, env.KEY_ENCRYPTION_KEY, heldKeyContext(held.did, held.public_key));
   return createProof(op, held.public_key as Key, privateKey);
 }
 
@@ -113,6 +113,6 @@ export async function signAttestation(env: Env, candidate: CreateOp): Promise<Da
   if (index === -1) throw new Error("this registrar's held root key is not in its own root state");
 
   const version = await operationHash(rootLog[rootLog.length - 1]);
-  const privateKey = await decryptSecret(rootHeld.private_key_enc, env.KEY_ENCRYPTION_KEY);
+  const privateKey = await decryptSecret(rootHeld.private_key_enc, env.KEY_ENCRYPTION_KEY, heldKeyContext(rootHeld.did, rootHeld.public_key));
   return createAttestation(candidate, rootDid, version, index, privateKey);
 }

@@ -11,7 +11,7 @@ import { anchorOf, createProof, generateKeypair, keyOfVerificationMethod, operat
 import { registerManagedIdentity, isGuardianHeldHere } from "../src/profile.js";
 import { submitOperation } from "../src/registrar.js";
 import { authenticatedViaAccessToken } from "../src/signing.js";
-import { encryptSecret } from "../src/secretBox.js";
+import { encryptSecret, heldKeyContext } from "../src/secretBox.js";
 import { RegistrarError } from "../src/registrarError.js";
 import type { Env } from "../src/env.js";
 
@@ -148,7 +148,7 @@ async function seedHeldIdentity(env: Env, did: string): Promise<{ publicKey: str
   };
   const proof = await createProof(createBase, keypair.publicKey, keypair.privateKey);
   await submitOperation(env, did as `did:guardian:${string}`, { ...createBase, proof: [proof] });
-  const encrypted = await encryptSecret(keypair.privateKey, (env as unknown as { KEY_ENCRYPTION_KEY: string }).KEY_ENCRYPTION_KEY);
+  const encrypted = await encryptSecret(keypair.privateKey, (env as unknown as { KEY_ENCRYPTION_KEY: string }).KEY_ENCRYPTION_KEY, heldKeyContext(did, keypair.publicKey));
   await env.DB.prepare("INSERT INTO held_keys (did, public_key, private_key_enc, login_secret_hash, created_at) VALUES (?, ?, ?, ?, ?)")
     .bind(did, keypair.publicKey, encrypted, null, new Date().toISOString())
     .run();

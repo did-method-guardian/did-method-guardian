@@ -1,8 +1,6 @@
-// Web Crypto (crypto.subtle) based -- portable across Node.js, browsers, and
-// Cloudflare Workers with no runtime-specific dependency and no compat flags.
-// Previously used node:crypto directly, which Workers don't have without
-// nodejs_compat (and even then, EC sign/verify support isn't guaranteed to
-// match real Node). See did-method-guardian#<issue>.
+// Canonical JSON, hashes, Multikey keys and ML-DSA-44 signatures. Portable
+// across Node.js, browsers and Cloudflare Workers: Web Crypto where the
+// runtime has it, @noble/post-quantum where it doesn't.
 
 /**
  * RFC 8785 (JSON Canonicalization Scheme): sorted object keys (by UTF-16
@@ -142,11 +140,10 @@ async function sha256(input: string): Promise<ArrayBuffer> {
  * REQ-6-4: a sha2-256 multihash (multiformats, code 0x12, length 0x20),
  * base58btc-encoded with the multibase 'z' prefix -- the same encoding
  * `did:webvh` uses for `entryHash`. `value` must already have every
- * proof stripped (operations.ts's `unsecuredDocument`) -- a signature
- * is never deterministic (ECDSA's random nonce, plus the s/(n-s)
- * malleability every signature carries before low-S normalization), so
- * hashing one in would make the result depend on which valid signature
- * happened to be produced, not just on content.
+ * proof stripped (operations.ts's `unsecuredDocument`) -- ML-DSA
+ * signing is randomized, so hashing a signature in would make the result
+ * depend on which valid signature happened to be produced, not just on
+ * content.
  */
 export async function contentRef(value: unknown): Promise<string> {
   assertJCSSafe(value);
@@ -154,10 +151,6 @@ export async function contentRef(value: unknown): Promise<string> {
   return multihashEncode(digest);
 }
 
-export interface Keypair {
-  publicKey: string; // Multikey ('z'-prefixed base58btc) -- Fix 4: the wire format everywhere a public key appears, inside an operation included. SPKI is now purely an internal WebCrypto-import detail, converted to/from at the crypto.ts boundary only.
-  privateKey: string; // base64url-encoded PKCS8 -- private keys never appear in any operation's own content, so there's no wire-format pressure on this half; unchanged.
-}
 
 const BASE58BTC_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
@@ -200,21 +193,6 @@ function base58btcEncode(bytes: Uint8Array): string {
   return BASE58BTC_ALPHABET[0].repeat(leadingZeros) + s;
 }
 
-function encodeVarint(value: number): Uint8Array {
-  const out: number[] = [];
-  let n = value;
-  for (;;) {
-    const b = n & 0x7f;
-    n >>>= 7;
-    if (n) {
-      out.push(b | 0x80);
-    } else {
-      out.push(b);
-      break;
-    }
-  }
-  return new Uint8Array(out);
-}
 
 function base58btcDecode(s: string): Uint8Array {
   let n = 0n;
@@ -236,235 +214,222 @@ function base58btcDecode(s: string): Uint8Array {
   return new Uint8Array([...new Array(leadingZeros).fill(0), ...bytes]);
 }
 
-function decodeVarint(bytes: Uint8Array): [value: number, rest: Uint8Array] {
-  let result = 0;
-  let shift = 0;
-  let i = 0;
-  for (;;) {
-    const b = bytes[i++];
-    result |= (b & 0x7f) << shift;
-    if (!(b & 0x80)) break;
-    shift += 7;
-  }
-  return [result, bytes.slice(i)];
+
+
+// ---------------------------------------------------------------------------
+// Keys and signatures: ML-DSA-44 (FIPS 204), Section 5.3 and 5.4.
+//
+// Signing and verification use the runtime's own Web Crypto implementation
+// of ML-DSA-44 where it exists (Node.js 24.7 or later, Cloudflare Workers
+// with the `webcrypto_modern_algorithms` compatibility flag, recent
+// Chromium), and fall back to @noble/post-quantum, a pure-JavaScript
+// implementation, where it doesn't. Both produce and accept identical keys
+// and signatures; the tests check that they interoperate.
+// ---------------------------------------------------------------------------
+
+/** One row of the spec's Table 1 (Section 5.3). */
+export interface KeyType {
+  name: string;
+  multibasePrefix: string;
+  multicodec: number;
+  header: readonly number[];
+  keyLength: number;
+  cryptosuite: string;
+  signatureLength: number;
 }
 
-// multicodec code for p256-pub (https://github.com/multiformats/multicodec).
-const P256_PUB_MULTICODEC = 0x1200;
+/** Table 1: the key types this library implements. */
+export const ML_DSA_44: KeyType = {
+  name: "ML-DSA-44",
+  multibasePrefix: "u",
+  multicodec: 0x1210,
+  header: [0x90, 0x24],
+  keyLength: 1312,
+  cryptosuite: "mldsa44-jcs-2024",
+  signatureLength: 2420,
+};
+export const KEY_TYPES: readonly KeyType[] = [ML_DSA_44];
 
-/**
- * Converts the raw SPKI bytes Web Crypto exports into a W3C Multikey
- * multibase string: the EC point, compressed (33 bytes), prefixed with
- * the p256-pub multicodec varint, base58btc-encoded, 'z'-prefixed. Fix
- * 4: Multikey is this library's own public key format now, everywhere
- * one appears -- inside operations, in a resolved DID document, and in
- * this library's own `Keypair.publicKey` -- so this (and its inverse,
- * `multikeyToSpki`) is the one place SPKI/Multikey conversion happens,
- * used by `generateKeypair`/`importPublicKey` at the WebCrypto boundary
- * rather than by any caller.
- *
- * The fixed 26-byte SPKI header for P-256's AlgorithmIdentifier
- * (ecPublicKey + prime256v1 OIDs) is constant length, confirmed directly
- * against Web Crypto's own exportKey("spki", ...) output (91 bytes total),
- * not assumed -- so the trailing 65 bytes are always the raw uncompressed
- * point (0x04 || X(32) || Y(32)).
- */
-export function spkiToMultikey(publicKeyB64url: string): string {
-  const der = base64urlToBytes(publicKeyB64url);
-  const point = der.slice(der.length - 65);
-  if (point[0] !== 0x04) throw new Error("expected an uncompressed EC point in SPKI key material");
-  const x = point.slice(1, 33);
-  const y = point.slice(33, 65);
-  const compressed = new Uint8Array(33);
-  compressed[0] = y[31] % 2 === 0 ? 0x02 : 0x03;
-  compressed.set(x, 1);
-  const prefix = encodeVarint(P256_PUB_MULTICODEC);
-  const payload = new Uint8Array(prefix.length + compressed.length);
-  payload.set(prefix, 0);
-  payload.set(compressed, prefix.length);
-  return toMultibaseBase58btc(payload);
+export interface Keypair {
+  publicKey: string; // Multikey (REQ-5-8), the format a key has everywhere it appears
+  privateKey: string; // base64url of the 32-byte ML-DSA-44 seed (FIPS 204 ML-DSA.KeyGen_internal input; the RFC 9964 "priv" format)
 }
 
-// NIST P-256 (secp256r1) curve parameters -- fixed constants of the curve,
-// needed to decompress a point (multikeyToSpki below) since Web Crypto's
-// importKey("spki", ...) only accepts an already-uncompressed point and
-// has no decompression entry point at all.
-const P256_P = BigInt("0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF");
-const P256_B = BigInt("0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B");
+const SEED_LENGTH = 32;
+const BASE64URL_RE = /^[A-Za-z0-9_-]*$/;
 
-function modpow(base: bigint, exp: bigint, mod: bigint): bigint {
-  let result = 1n;
-  let b = base % mod;
-  let e = exp;
-  while (e > 0n) {
-    if (e & 1n) result = (result * b) % mod;
-    e >>= 1n;
-    b = (b * b) % mod;
-  }
-  return result;
-}
-
-function bytesToBigInt(bytes: Uint8Array): bigint {
-  let n = 0n;
-  for (const b of bytes) n = (n << 8n) | BigInt(b);
-  return n;
-}
-
-function bigIntToBytes(n: bigint, length: number): Uint8Array {
-  const out = new Uint8Array(length);
-  let v = n;
-  for (let i = length - 1; i >= 0; i--) {
-    out[i] = Number(v & 0xffn);
-    v >>= 8n;
-  }
-  return out;
+/** Multibase base64url without padding (prefix `u`). */
+export function toMultibaseBase64url(bytes: Uint8Array): string {
+  return "u" + bytesToBase64url(bytes);
 }
 
 /**
- * Recovers the full (x, y) point from a 33-byte compressed EC point
- * (0x02/0x03 prefix + x). P-256's prime is 3 mod 4, so a square root mod p
- * is just n^((p+1)/4) mod p -- no need for the general Tonelli-Shanks
- * algorithm. Throws if the recovered point doesn't actually satisfy the
- * curve equation, rather than silently returning a wrong point for
- * malformed input.
+ * Decodes a `u` multibase string, accepting only the canonical encoding
+ * (REQ-5-8, REQ-5-13): no padding, no characters outside the base64url
+ * alphabet, and no nonzero trailing bits, so that each byte string has
+ * exactly one encoding. Throws on anything else.
  */
-function decompressPoint(compressed: Uint8Array): { x: Uint8Array; y: Uint8Array } {
-  const prefix = compressed[0];
-  if (prefix !== 0x02 && prefix !== 0x03) throw new Error("expected a compressed EC point (0x02 or 0x03 prefix)");
-  const xBytes = compressed.slice(1, 33);
-  const x = bytesToBigInt(xBytes);
-  // F-9 (audit): an x >= p isn't a valid field element -- every modular
-  // operation below would silently reduce it anyway, so an
-  // out-of-range encoding would otherwise still decompress to a real
-  // point (REQ-5-9), just one with more than one 33-byte encoding of
-  // the same key (x and x + p both producing it) -- the same class of
-  // non-canonical-encoding problem F-2 fixed for the multicodec
-  // varint.
-  if (x >= P256_P) throw new Error("x coordinate is not less than the field prime p (REQ-5-9)");
-  let rhs = (modpow(x, 3n, P256_P) - (3n * x) % P256_P + P256_B) % P256_P; // y^2 = x^3 - 3x + b mod p
-  if (rhs < 0n) rhs += P256_P;
-  let y = modpow(rhs, (P256_P + 1n) / 4n, P256_P);
-  const wantEven = prefix === 0x02;
-  if (y % 2n === 0n !== wantEven) y = P256_P - y;
-  if ((y * y) % P256_P !== rhs) throw new Error("not a valid point on the P-256 curve");
-  return { x: xBytes, y: bigIntToBytes(y, 32) };
+export function fromMultibaseBase64url(s: string): Uint8Array {
+  if (!s.startsWith("u")) throw new Error("expected a 'u'-prefixed (base64url) multibase string");
+  const body = s.slice(1);
+  if (!BASE64URL_RE.test(body) || body.length % 4 === 1) throw new Error("invalid base64url");
+  const bytes = base64urlToBytes(body);
+  if (bytesToBase64url(bytes) !== body) throw new Error("non-canonical base64url encoding");
+  return bytes;
 }
 
-// The fixed 26-byte SPKI header for P-256's AlgorithmIdentifier
-// (ecPublicKey + prime256v1 OIDs) -- see spkiToMultikey's comment for how
-// this was confirmed against Web Crypto's real exportKey output.
-const SPKI_P256_HEADER = new Uint8Array(
-  "3059301306072a8648ce3d020106082a8648ce3d030107034200".match(/.{2}/g)!.map((h) => parseInt(h, 16)),
-);
-
-/**
- * The inverse of spkiToMultikey -- recovers the raw SPKI bytes Web
- * Crypto's `importKey("spki", ...)` needs from a Multikey string, the
- * format every public key now arrives in (an operation's own
- * `operationalKeys`, a resolved DID document's `verificationMethod`, a
- * Data Integrity proof's `verificationMethod`). Internal to the
- * WebCrypto import boundary (`importPublicKey`, below) -- no caller
- * outside this file needs to reach for it directly anymore, though it
- * stays exported for a caller that already has raw SPKI from elsewhere.
- */
-export function multikeyToSpki(multikey: string): string {
-  const decoded = fromMultibaseBase58btc(multikey);
-  // F-2 (audit, HIGH): decodeVarint accepts any valid (not necessarily
-  // minimal) varint encoding of 0x1200 -- a non-canonical encoding
-  // padded with extra continuation bytes decodes to the identical
-  // value and the identical 33-byte point, but is a DIFFERENT Multikey
-  // *string*. Since REQ-5-15/REQ-6-3's own key-distinctness checks
-  // compare Multikey strings, that would let the same P-256 key count
-  // as two distinct keys. The canonical encoding of 0x1200 is exactly
-  // two bytes, 0x80 0x24 (verified once, below, rather than trusting
-  // decodeVarint's own byte count); the whole decoded buffer must then
-  // be exactly 35 bytes -- that prefix plus a 33-byte compressed point
-  // -- with nothing left over and nothing missing.
-  if (decoded.length !== 35 || decoded[0] !== 0x80 || decoded[1] !== 0x24) {
-    throw new Error("not a canonically-encoded p256-pub Multikey -- expected exactly 35 bytes starting with the multicodec varint 80 24");
+/** Reads an unsigned varint; returns undefined if it is truncated or longer than 4 bytes. */
+function readVarint(bytes: Uint8Array): { value: number; length: number } | undefined {
+  let value = 0;
+  for (let i = 0; i < 4 && i < bytes.length; i++) {
+    value += (bytes[i] & 0x7f) * 2 ** (7 * i);
+    if (!(bytes[i] & 0x80)) return { value, length: i + 1 };
   }
-  const [codec, rest] = decodeVarint(decoded);
-  if (codec !== P256_PUB_MULTICODEC) throw new Error(`expected the p256-pub multicodec (0x1200), got 0x${codec.toString(16)}`);
-  if (rest.length !== 33) throw new Error(`expected a 33-byte compressed P-256 point, got ${rest.length} bytes`);
-  const { x, y } = decompressPoint(rest);
-  const point = new Uint8Array(65);
-  point[0] = 0x04;
-  point.set(x, 1);
-  point.set(y, 33);
-  const spki = new Uint8Array(SPKI_P256_HEADER.length + point.length);
-  spki.set(SPKI_P256_HEADER, 0);
-  spki.set(point, SPKI_P256_HEADER.length);
-  return bytesToBase64url(spki);
+  return undefined;
 }
 
-const ECDSA_PARAMS = { name: "ECDSA", namedCurve: "P-256" } as const;
-const SIGN_PARAMS = { name: "ECDSA", hash: "SHA-256" } as const;
-
-// P-256's own order (n) -- needed only for low-S normalization below, since
-// WebCrypto's ECDSA sign() already returns raw IEEE P1363 r||s (not DER),
-// matching the Web Crypto spec exactly, with no decompression or encoding
-// step needed to use it directly as a Data Integrity proofValue's payload.
-const P256_N = BigInt("0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551");
+export type KeyClass =
+  | { status: "valid"; type: KeyType; publicKey: Uint8Array }
+  | { status: "unknown" } // a key type this library doesn't implement: REQ-8-1 "unsupported"
+  | { status: "invalid"; reason: string };
 
 /**
- * ECDSA's s and (n - s) are both valid signatures for the same message
- * under the same key -- anyone, not just the signer, can derive the
- * second from the first. Signing always normalizes to the smaller of
- * the two (s <= n/2, "low-S"), and verification rejects a high-S
- * signature outright rather than accepting both forms, so a given
- * (message, key) pair has exactly one valid signature bit-for-bit, not
- * two. did:plc does the same; WebCrypto itself has no low-S mode.
+ * REQ-5-8/REQ-5-9: classifies a key. The key type is given by the
+ * multibase prefix and the multicodec code. A prefix or code that is not
+ * in Table 1 is an unknown key type (unsupported, REQ-8-1); a known type
+ * whose encoding or length is wrong is invalid.
  */
-function normalizeLowS(sig: Uint8Array): Uint8Array {
-  const s = bytesToBigInt(sig.slice(32, 64));
-  const halfN = P256_N / 2n;
-  if (s <= halfN) return sig;
-  const out = new Uint8Array(64);
-  out.set(sig.slice(0, 32), 0);
-  out.set(bigIntToBytes(P256_N - s, 32), 32);
-  return out;
-}
-
-function isLowS(sig: Uint8Array): boolean {
-  return bytesToBigInt(sig.slice(32, 64)) <= P256_N / 2n;
-}
-
-/** P-256 keypair -- stands in for the spec's did:key rotation keys. */
-export async function generateKeypair(): Promise<Keypair> {
-  const pair = await crypto.subtle.generateKey(ECDSA_PARAMS, true, ["sign", "verify"]);
-  const [publicKeySpki, privateKey] = await Promise.all([
-    crypto.subtle.exportKey("spki", pair.publicKey),
-    crypto.subtle.exportKey("pkcs8", pair.privateKey),
-  ]);
-  return { publicKey: spkiToMultikey(bytesToBase64url(publicKeySpki)), privateKey: bytesToBase64url(privateKey) };
-}
-
-async function importPrivateKey(b64url: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey("pkcs8", base64urlToBytes(b64url) as BufferSource, ECDSA_PARAMS, false, ["sign"]);
-}
-
-async function importPublicKey(multikey: string): Promise<CryptoKey> {
-  const spki = multikeyToSpki(multikey);
-  return crypto.subtle.importKey("spki", base64urlToBytes(spki) as BufferSource, ECDSA_PARAMS, false, ["verify"]);
-}
-
-export async function signPayload(payload: unknown, privateKeyB64url: string): Promise<string> {
-  assertJCSSafe(payload);
-  const key = await importPrivateKey(privateKeyB64url);
-  const sig = new Uint8Array(await crypto.subtle.sign(SIGN_PARAMS, key, new TextEncoder().encode(canonicalize(payload))));
-  return bytesToBase64url(normalizeLowS(sig));
-}
-
-export async function verifyPayload(payload: unknown, sigB64url: string, publicKeyMultikey: string): Promise<boolean> {
+export function classifyKey(key: unknown): KeyClass {
+  if (typeof key !== "string" || key.length === 0) return { status: "invalid", reason: "REQ-5-8: a key must be a non-empty string" };
+  const candidates = KEY_TYPES.filter((t) => key.startsWith(t.multibasePrefix));
+  if (candidates.length === 0) return { status: "unknown" };
+  let bytes: Uint8Array;
   try {
-    assertJCSSafe(payload);
-    const sigBytes = base64urlToBytes(sigB64url);
-    if (sigBytes.length !== 64 || !isLowS(sigBytes)) return false; // malformed or non-canonical (malleable) -- reject outright, never accept both forms
-    const key = await importPublicKey(publicKeyMultikey);
-    return await crypto.subtle.verify(SIGN_PARAMS, key, sigBytes as BufferSource, new TextEncoder().encode(canonicalize(payload)));
-  } catch {
-    return false;
+    bytes = fromMultibaseBase64url(key);
+  } catch (e) {
+    return { status: "invalid", reason: `REQ-5-8: ${(e as Error).message}` };
   }
+  const varint = readVarint(bytes);
+  if (!varint) return { status: "invalid", reason: "REQ-5-8: missing multicodec header" };
+  const type = candidates.find((t) => t.multicodec === varint.value);
+  if (!type) return { status: "unknown" };
+  if (varint.length !== type.header.length || type.header.some((b, i) => bytes[i] !== b)) {
+    return { status: "invalid", reason: `REQ-5-8: the header bytes of a ${type.name} key must be ${type.header.map((b) => b.toString(16)).join(" ")}` };
+  }
+  const publicKey = bytes.slice(type.header.length);
+  if (publicKey.length !== type.keyLength) {
+    return { status: "invalid", reason: `REQ-5-9: a ${type.name} public key must be ${type.keyLength} bytes, got ${publicKey.length}` };
+  }
+  return { status: "valid", type, publicKey };
+}
+
+function encodeMultikey(type: KeyType, publicKey: Uint8Array): string {
+  const payload = new Uint8Array(type.header.length + publicKey.length);
+  payload.set(type.header, 0);
+  payload.set(publicKey, type.header.length);
+  return toMultibaseBase64url(payload);
+}
+
+// --- ML-DSA-44 backends ----------------------------------------------------
+
+interface MlDsaBackend {
+  name: "webcrypto" | "noble";
+  publicKeyFromSeed(seed: Uint8Array): Promise<Uint8Array>;
+  sign(seed: Uint8Array, message: Uint8Array): Promise<Uint8Array>;
+  verify(publicKey: Uint8Array, signature: Uint8Array, message: Uint8Array): Promise<boolean>;
+}
+
+// The ML-DSA members of Web Crypto (WICG "Modern Algorithms in the Web
+// Cryptography API") are not yet in TypeScript's DOM types.
+const subtle = crypto.subtle as unknown as {
+  importKey(format: string, data: BufferSource, algorithm: { name: string }, extractable: boolean, usages: string[]): Promise<CryptoKey>;
+  exportKey(format: string, key: CryptoKey): Promise<ArrayBuffer | JsonWebKey>;
+  getPublicKey?(key: CryptoKey, usages: string[]): Promise<CryptoKey>;
+  sign(algorithm: { name: string; context?: BufferSource }, key: CryptoKey, data: BufferSource): Promise<ArrayBuffer>;
+  verify(algorithm: { name: string; context?: BufferSource }, key: CryptoKey, signature: BufferSource, data: BufferSource): Promise<boolean>;
+};
+const ALG = { name: "ML-DSA-44" };
+
+const webCryptoBackend: MlDsaBackend = {
+  name: "webcrypto",
+  async publicKeyFromSeed(seed) {
+    const priv = await subtle.importKey("raw-seed", seed as BufferSource, ALG, true, ["sign"]);
+    if (subtle.getPublicKey) {
+      const pub = await subtle.getPublicKey(priv, ["verify"]);
+      return new Uint8Array((await subtle.exportKey("raw-public", pub)) as ArrayBuffer);
+    }
+    const jwk = (await subtle.exportKey("jwk", priv)) as JsonWebKey & { pub?: string };
+    if (!jwk.pub) throw new Error("ML-DSA-44: the runtime exported no public key");
+    return base64urlToBytes(jwk.pub);
+  },
+  async sign(seed, message) {
+    const priv = await subtle.importKey("raw-seed", seed as BufferSource, ALG, false, ["sign"]);
+    return new Uint8Array(await subtle.sign(ALG, priv, message as BufferSource));
+  },
+  async verify(publicKey, signature, message) {
+    const pub = await subtle.importKey("raw-public", publicKey as BufferSource, ALG, false, ["verify"]);
+    return subtle.verify(ALG, pub, signature as BufferSource, message as BufferSource);
+  },
+};
+
+async function nobleBackend(): Promise<MlDsaBackend> {
+  const { ml_dsa44 } = await import("@noble/post-quantum/ml-dsa.js");
+  return {
+    name: "noble",
+    async publicKeyFromSeed(seed) {
+      return ml_dsa44.keygen(seed).publicKey;
+    },
+    async sign(seed, message) {
+      return ml_dsa44.sign(message, ml_dsa44.keygen(seed).secretKey);
+    },
+    async verify(publicKey, signature, message) {
+      return ml_dsa44.verify(signature, message, publicKey);
+    },
+  };
+}
+
+let backendPromise: Promise<MlDsaBackend> | undefined;
+
+/** The ML-DSA-44 implementation in use: the runtime's Web Crypto if it supports ML-DSA-44, else @noble/post-quantum. Chosen once, on first use. */
+export function mlDsaBackend(): Promise<MlDsaBackend> {
+  backendPromise ??= (async () => {
+    try {
+      await subtle.importKey("raw-seed", new Uint8Array(SEED_LENGTH), ALG, false, ["sign"]);
+      return webCryptoBackend;
+    } catch {
+      return nobleBackend();
+    }
+  })();
+  return backendPromise;
+}
+
+/** For tests: forces a backend, or restores automatic choice with undefined. */
+export async function useMlDsaBackend(name: "webcrypto" | "noble" | undefined): Promise<void> {
+  backendPromise = name === undefined ? undefined : Promise.resolve(name === "webcrypto" ? webCryptoBackend : await nobleBackend());
+}
+
+function seedOf(privateKeyB64url: string): Uint8Array {
+  const seed = base64urlToBytes(privateKeyB64url);
+  if (seed.length !== SEED_LENGTH) throw new Error(`an ML-DSA-44 private key is a ${SEED_LENGTH}-byte seed`);
+  return seed;
+}
+
+/** A new ML-DSA-44 keypair from 32 random bytes. */
+export async function generateKeypair(): Promise<Keypair> {
+  const seed = crypto.getRandomValues(new Uint8Array(SEED_LENGTH));
+  return keypairFromSeed(seed);
+}
+
+/** The keypair for a given 32-byte seed (deterministic, FIPS 204 ML-DSA.KeyGen_internal). */
+export async function keypairFromSeed(seed: Uint8Array): Promise<Keypair> {
+  if (seed.length !== SEED_LENGTH) throw new Error(`an ML-DSA-44 seed is ${SEED_LENGTH} bytes`);
+  const publicKey = await (await mlDsaBackend()).publicKeyFromSeed(seed);
+  return { publicKey: encodeMultikey(ML_DSA_44, publicKey), privateKey: bytesToBase64url(seed) };
+}
+
+/** The Multikey public key for a private key. */
+export async function publicKeyOf(privateKeyB64url: string): Promise<string> {
+  return (await keypairFromSeed(seedOf(privateKeyB64url))).publicKey;
 }
 
 export async function sha256Bytes(input: Uint8Array): Promise<Uint8Array> {
@@ -472,29 +437,23 @@ export async function sha256Bytes(input: Uint8Array): Promise<Uint8Array> {
 }
 
 /**
- * Lower-level than `signPayload`/`verifyPayload`: signs/verifies raw
- * bytes directly (ECDSA always hashes its own input internally, so
- * passing already-hashed bytes here still produces an ordinary
- * signature over them, one further hash deep) rather than a JSON value
- * -- what operations.ts's Data Integrity proof construction needs,
- * since ecdsa-jcs-2019's own signing input is a fixed concatenation of
- * two hashes, not a JSON document to canonicalize. `proofValue`'s own
- * encoding is base58btc multibase (REQ-6-4/W3C vc-di-ecdsa), not this
- * library's ordinary base64url -- distinct from `signPayload`'s own
- * encoding, used for the Data Integrity proof set specifically.
+ * REQ-5-12 step 4 and 5: an ML-DSA-44 signature (empty context string)
+ * over `bytes`, encoded as a `u` multibase string. Used for Data Integrity
+ * proofs, whose signed data is the two SHA-256 digests of REQ-5-12 step 3.
  */
 export async function signRawBytes(bytes: Uint8Array, privateKeyB64url: string): Promise<string> {
-  const key = await importPrivateKey(privateKeyB64url);
-  const sig = new Uint8Array(await crypto.subtle.sign(SIGN_PARAMS, key, bytes as BufferSource));
-  return toMultibaseBase58btc(normalizeLowS(sig));
+  const sig = await (await mlDsaBackend()).sign(seedOf(privateKeyB64url), bytes);
+  return toMultibaseBase64url(sig);
 }
 
+/** REQ-5-13/REQ-5-14: verifies a `u`-encoded ML-DSA-44 signature over `bytes` with a Multikey public key. False for any malformed input. */
 export async function verifyRawBytes(bytes: Uint8Array, sigMultibase: string, publicKeyMultikey: string): Promise<boolean> {
   try {
-    const sigBytes = fromMultibaseBase58btc(sigMultibase);
-    if (sigBytes.length !== 64 || !isLowS(sigBytes)) return false;
-    const key = await importPublicKey(publicKeyMultikey);
-    return await crypto.subtle.verify(SIGN_PARAMS, key, sigBytes as BufferSource, bytes as BufferSource);
+    const key = classifyKey(publicKeyMultikey);
+    if (key.status !== "valid") return false;
+    const sig = fromMultibaseBase64url(sigMultibase);
+    if (sig.length !== key.type.signatureLength) return false;
+    return await (await mlDsaBackend()).verify(key.publicKey, sig, bytes);
   } catch {
     return false;
   }

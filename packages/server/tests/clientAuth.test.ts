@@ -45,6 +45,7 @@ test("an untrusted client (e.g. dynamically self-registered) is never authentica
     registration_access_token_hash: null,
     created_at: new Date().toISOString(),
     trusted: 0,
+    id_token_signed_response_alg: "ES256",
   };
   const request = new Request("https://example.com/", { headers: { authorization: basicAuthHeader(client.client_id, clientSecret) } });
   const result = await authenticateOidcClient(request, fakeEnv(client));
@@ -62,6 +63,7 @@ test("a trusted client with the correct secret authenticates", async () => {
     registration_access_token_hash: null,
     created_at: new Date().toISOString(),
     trusted: 1,
+    id_token_signed_response_alg: "ES256",
   };
   const request = new Request("https://example.com/", { headers: { authorization: basicAuthHeader(client.client_id, clientSecret) } });
   const result = await authenticateOidcClient(request, fakeEnv(client));
@@ -78,6 +80,7 @@ test("a trusted client with the WRONG secret still fails", async () => {
     registration_access_token_hash: null,
     created_at: new Date().toISOString(),
     trusted: 1,
+    id_token_signed_response_alg: "ES256",
   };
   const request = new Request("https://example.com/", { headers: { authorization: basicAuthHeader(client.client_id, "wrong-secret") } });
   const result = await authenticateOidcClient(request, fakeEnv(client));
@@ -100,6 +103,7 @@ test("a request with no Authorization header at all fails", async () => {
     registration_access_token_hash: null,
     created_at: new Date().toISOString(),
     trusted: 1,
+    id_token_signed_response_alg: "ES256",
   };
   const request = new Request("https://example.com/");
   const result = await authenticateOidcClient(request, fakeEnv(client));

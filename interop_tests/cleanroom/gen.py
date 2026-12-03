@@ -4,14 +4,32 @@ Kinds: verify (default), registrar (REQ-10-5..10-8), resolve (§11). A mutation 
 tagged operation (body/specs/post/before hooks), or to the vector itself (vec hook).
 """
 import copy, hashlib, json, os, shutil
-from cryptography.hazmat.primitives.asymmetric import ec, utils as U
-from cryptography.hazmat.primitives import hashes as H
-from verifier import MINKEYS, op_hash, sign_jcs, encode_key, apply, b58enc, b58dec, P256_N, MULTIKEY_P256, anchor_of, hash_value
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PrivateKey, MLDSA65PrivateKey
+from verifier import (MINKEYS, SUITE, op_hash, sign_jcs as _sign_jcs, hash_data, encode_key, apply, b58enc, b64u_enc, b64u_dec,
+                      anchor_of, hash_value)
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "vectors-final")
-PC = {"type": "DataIntegrityProof", "cryptosuite": "ecdsa-jcs-2019", "proofPurpose": "capabilityInvocation"}
+PC = {"type": "DataIntegrityProof", "cryptosuite": SUITE, "proofPurpose": "capabilityInvocation"}
 D = "did:guardian:acme.com"
 ROOT = D
+
+
+_SIGS = {}
+
+
+def sign_jcs(priv, document, proof):
+    """ML-DSA-44 signing in pyca/cryptography is hedged (random), so the same key signing the same data twice gives two
+    different signatures. Within one run, reuse the first signature, so that a mutation vector and its base share every
+    operation the mutation does not touch (the single-change property). Signatures still differ from run to run."""
+    k = (priv.private_bytes_raw(), hash_data(document, proof))
+    if k not in _SIGS:
+        _SIGS[k] = _sign_jcs(priv, document, proof)
+    return _SIGS[k]
+
+
+def seed(n):
+    """32-byte key generation seed for the n-th key: keys are the same on every run."""
+    return hashlib.sha256(f"did:guardian cleanroom key {n}".encode()).digest()
 
 
 class Ident:
@@ -32,7 +50,7 @@ class World:
 
     def newkey(self):
         self.n += 1
-        priv = ec.derive_private_key(0xBEEF + self.n * 7919, ec.SECP256R1())
+        priv = MLDSA44PrivateKey.from_seed_bytes(seed(self.n))       # FIPS 204 ML-DSA.KeyGen_internal from seed xi
         pub = encode_key(priv.public_key())
         self.privs[pub] = priv
         return pub
@@ -863,8 +881,8 @@ def _(w):
 def _(w):
     a, _ = fixture(w)
     op = w.update(a, [K(a)])
-    pv = bytearray(b58dec(op["proof"][0]["proofValue"][1:])); pv[7] ^= 1
-    op["proof"][0]["proofValue"] = "z" + b58enc(bytes(pv))
+    pv = bytearray(b64u_dec(op["proof"][0]["proofValue"][1:])); pv[7] ^= 1
+    op["proof"][0]["proofValue"] = "u" + b64u_enc(bytes(pv))
     w.push(a, {"type": "rotate"}, [K(a)], tag="final")
     return a
 
@@ -1041,19 +1059,32 @@ def m_vec(f): return {"vec": f}
 def p0(op): return op["proof"][0]
 
 
-def high_s(op, w, i):
-    pv = b58dec(p0(op)["proofValue"][1:]); s = int.from_bytes(pv[32:], "big")
-    p0(op)["proofValue"] = "z" + b58enc(pv[:32] + (P256_N - s).to_bytes(32, "big"))
+def sig(op):
+    return b64u_dec(p0(op)["proofValue"][1:])
 
 
 def flip(op, w, i):
-    pv = bytearray(b58dec(p0(op)["proofValue"][1:])); pv[7] ^= 1
-    p0(op)["proofValue"] = "z" + b58enc(bytes(pv))
+    pv = bytearray(sig(op)); pv[7] ^= 1
+    p0(op)["proofValue"] = "u" + b64u_enc(bytes(pv))
 
 
 def flip_att(op, w, i):
-    pv = bytearray(b58dec(op["attestation"]["proofValue"][1:])); pv[7] ^= 1
-    op["attestation"]["proofValue"] = "z" + b58enc(bytes(pv))
+    pv = bytearray(b64u_dec(op["attestation"]["proofValue"][1:])); pv[7] ^= 1
+    op["attestation"]["proofValue"] = "u" + b64u_enc(bytes(pv))
+
+
+def sig_variant(kind):
+    """REQ-5-13: proofValue variants of a valid signature, applied after signing."""
+    def f(op, w, i):
+        pv = p0(op)["proofValue"]
+        if kind == "length":           # 2419 bytes
+            p0(op)["proofValue"] = "u" + b64u_enc(sig(op)[:-1])
+        elif kind == "noncanonical":   # 2420 = 3*806 + 2: the last character carries 2 unused bits; set them
+            last = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".index(pv[-1])
+            p0(op)["proofValue"] = pv[:-1] + "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[last | 1]
+        elif kind == "padded":
+            p0(op)["proofValue"] = pv + "="
+    return f
 
 
 def noncanon_sig(op, w, i):
@@ -1061,15 +1092,32 @@ def noncanon_sig(op, w, i):
     p = {k: v for k, v in p0(op).items() if k != "proofValue"}
     k = p["verificationMethod"].split("#")[1]
     data = hashlib.sha256(json.dumps(p, indent=1).encode()).digest() + hashlib.sha256(json.dumps(body, indent=1).encode()).digest()
-    r, s = U.decode_dss_signature(w.privs[k].sign(data, ec.ECDSA(H.SHA256())))
-    p0(op)["proofValue"] = "z" + b58enc(r.to_bytes(32, "big") + min(s, P256_N - s).to_bytes(32, "big"))
+    p0(op)["proofValue"] = "u" + b64u_enc(w.privs[k].sign(data))
+
+
+P256_KEY = "zDnaepBuvsQ8cpsWrVKw8fbpGpvPeNSjVPTWoq6cRqaYzBKVP"       # a P-256 Multikey (W3C ecdsa-jcs-2019 test vector)
+
+
+def mldsa65_key():
+    raw = MLDSA65PrivateKey.from_seed_bytes(seed(65065)).public_key().public_bytes_raw()
+    return "u" + b64u_enc(b"\x91\x24" + raw)              # multicodec 0x1211 (mldsa-65-pub)
 
 
 def key_variant(kind):
     def f(b, w, i):
-        raw = b58dec(b["keys"][0][1:])
-        b["keys"] = ["z" + b58enc({"raw": b"\x12\x00" + raw[2:], "k1": b"\xe7\x01" + raw[2:], "offcurve": MULTIKEY_P256 + b"\x02" + b"\xff" * 32}[kind])]
+        k = b["keys"][0]
+        raw = b64u_dec(k[1:])
+        b["keys"] = [{"length": lambda: "u" + b64u_enc(raw[:-1]),                                     # 1311-byte key
+                      "noncanonical": lambda: "u" + k[1:].replace("-", "+").replace("_", "/"),       # standard base64 alphabet
+                      "header": lambda: "u" + b64u_enc(b"\x90\xa4\x00" + raw[2:]),                   # 0x1210 as a non-minimal varint
+                      "p256": lambda: P256_KEY,
+                      "mldsa65": mldsa65_key}[kind]()]
     return f
+
+
+def add_foreign_proof(op, w, i):
+    """a proof that names mldsa44-jcs-2024 but whose signer is a P-256 key"""
+    op["proof"] = sorted(op["proof"] + [dict(p0(op), verificationMethod=f"did:key:{P256_KEY}#{P256_KEY}")], key=lambda p: p["verificationMethod"])
 
 
 def setp(path, val):
@@ -1117,8 +1165,17 @@ def build():
     M("inv-5-4-sig-noncanon", "update-key", "REQ-5-4", "signature over non-canonical JSON", m_post(noncanon_sig))
     M("inv-5-6-attestation-edited", "update-key", "REQ-5-6", "op 0's attestation replaced after op 1 chained to it (hash covers attestation)",
       m_vec(lambda v, w: v["log"][0]["attestation"].__setitem__("verificationMethod", v["log"][0]["attestation"]["verificationMethod"].replace("#key-0", "#key-1"))))
-    for kind, req in (("raw", "REQ-5-8"), ("k1", "REQ-5-8"), ("offcurve", "REQ-5-9")):
-        M(f"inv-{req[4:]}-{kind}", "update-key", req, f"new key {kind}", m_body(key_variant(kind)))
+    for kind, req, desc in (("length", "REQ-5-9", "new key is 1311 bytes after the header"),
+                            ("noncanonical", "REQ-5-8", "new key encoded with the standard base64 alphabet (+ and /), not base64url"),
+                            ("header", "REQ-5-8", "new key's multicodec 0x1210 written as a non-minimal varint (0x90 0xa4 0x00)")):
+        M(f"inv-{req[4:]}-{kind}", "update-key", req, desc, m_body(key_variant(kind)))
+    M("ext-uns-key-p256", "update-key", "REQ-8-1", "new key is a P-256 Multikey (prefix z): key type not implemented, so unsupported",
+      m_body(key_variant("p256")), result="unsupported")
+    M("ext-uns-key-mldsa65", "update-key", "REQ-8-1", "new key is an ML-DSA-65 Multikey (prefix u, multicodec 0x1211): key type not implemented, so unsupported",
+      m_body(key_variant("mldsa65")), result="unsupported")
+    M("ext-uns-key-signer", "update-key", "REQ-8-1", "an extra proof names mldsa44-jcs-2024 but its signer is a P-256 key: the key type is "
+      "not implemented, so unsupported (a cryptosuite/key-type mismatch is invalid only when both are implemented)",
+      m_post(add_foreign_proof), result="unsupported")
     M("inv-5-10", "update-key", "REQ-5-10", "proof is an object", m_post(lambda op, w, i: op.__setitem__("proof", op["proof"][0])))
     M("inv-5-11-created", "update-key", "REQ-5-11", "proof has 'created'", m_post(lambda op, w, i: p0(op).__setitem__("created", "2026-01-01T00:00:00Z")))
     M("inv-5-11-purpose", "update-key", "REQ-5-11", "proofPurpose assertionMethod", m_post(lambda op, w, i: p0(op).__setitem__("proofPurpose", "assertionMethod")))
@@ -1127,10 +1184,14 @@ def build():
     M("inv-5-11-keymismatch", "update-key", "REQ-5-11", "did:key fragment names another key",
       m_specs(lambda s, w, i: [s[0], (f"did:key:{s[1]}#{s[0]}", w.privs[s[1]])]))
     M("inv-5-12-suite-type", "update-key", "REQ-5-12", "cryptosuite is a number, not a name", m_post(lambda op, w, i: p0(op).__setitem__("cryptosuite", 7)))
-    M("inv-5-12-encoding", "update-key", "REQ-5-12", "proofValue with 'u' prefix", m_post(lambda op, w, i: p0(op).__setitem__("proofValue", "u" + p0(op)["proofValue"][1:])))
+    M("inv-5-12-encoding", "update-key", "REQ-5-12", "proofValue is the signature in base58btc with the prefix 'z'",
+      m_post(lambda op, w, i: p0(op).__setitem__("proofValue", "z" + b58enc(sig(op)))))
     M("inv-5-12-attestation-in-doc", "create", "REQ-5-12", "proof signed over a document that includes the attestation",
       m_post(lambda op, w, i: op["proof"].__setitem__(0, w.proofs({k: v for k, v in op.items() if k != "proof"}, [op["keys"][0]])[0])))
-    M("inv-5-13", "update-key", "REQ-5-13", "high-S", m_post(high_s))
+    M("inv-5-13-length", "update-key", "REQ-5-13", "signature truncated to 2419 bytes (after signing)", m_post(sig_variant("length")))
+    M("inv-5-13-noncanonical", "update-key", "REQ-5-13", "proofValue's unused trailing bits set: decodes to the same signature, "
+      "but is not canonical (after signing)", m_post(sig_variant("noncanonical")))
+    M("inv-5-13-padded", "update-key", "REQ-5-13", "proofValue with base64 padding '=' (after signing)", m_post(sig_variant("padded")))
     M("inv-5-14", "update-key", "REQ-5-14", "corrupted signature", m_post(flip))
     M("inv-5-14-tamper", "update-key", "REQ-5-14", "content changed after signing", m_post(lambda op, w, i: op.__setitem__("alsoKnownAs", ["https://x.example"])))
     M("inv-5-15", "update-key", "REQ-5-15", "same key signs twice", m_specs(lambda s, w, i: s + [s[-1]]))

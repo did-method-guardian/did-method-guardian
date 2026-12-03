@@ -1,26 +1,29 @@
 # did:guardian conformance vectors
 
-This folder holds a test suite for the did:guardian method spec (`did-guardian-spec.md`, revision r7b). It was written clean-room, from the spec text alone.
+This folder holds a test suite for the did:guardian method spec v1.0.0 (`website/content/docs/did-guardian-spec-v1.0.0/index.md`). It was written clean-room, from the spec text alone.
 
-- **`vectors-final/`** holds 418 JSON test vectors. Each one is a log plus an expected result. Every log is really signed: P-256, `ecdsa-jcs-2019`, low-S, with keys derived deterministically.
+- **`vectors-final/`** holds 428 JSON test vectors. Each one is a log plus an expected result. Every log is really signed: ML-DSA-44 keys (FIPS 204) encoded as Multikeys with the prefix `u` and the header `0x90 0x24`, and `mldsa44-jcs-2024` proofs (pure ML-DSA-44, empty context string, 2420-byte signatures in base64url with the prefix `u`).
 - **`verifier.py`** is a reference implementation:
+  - §5.3 and §5.4 keys and proofs: Table 1, canonical base64url, key and signature lengths, and the REQ-8-1 rule that a key of a type the verifier does not implement makes an operation unsupported;
   - §8 verification;
   - §9 DID documents;
   - §10 registrar acceptance: REQ-10-5 to 10-10, 10-12, 10-15, and the REQ-10-13/10-14 limits on registrar-held keys;
   - §11 resolution: attestation, `versionId`, recorded pins (REQ-11-4, 11-9) and mutuality.
 
   It is not normative. Use it only to compare against your own implementation.
-- **`gen.py`** regenerates the vectors. The output is deterministic.
-- **`run.py`** runs the vectors against `verifier.py`, then runs the cross-checks and the W3C cryptosuite vectors.
-- The `r1/` to `r6/` folders, `vectors/`, `vectors-r2/` to `vectors-r6/`, `vectors-r7base/` and `FINDINGS*.md` are history from earlier spec revisions. **Ignore them** when testing against the r7 spec. `r6/*.final-r6.py` are the files as they stood before round r7.
+- **`gen.py`** regenerates the vectors. Keys are deterministic: key *n* is generated from a fixed 32-byte seed (FIPS 204 `ML-DSA.KeyGen_internal` from ξ). Signatures are not: pyca/cryptography signs ML-DSA in hedged mode only, so every run produces different signatures, and therefore different operation hashes and `prev` values. The expected results do not change. Within one run, a signature over the same data with the same key is reused, so each negative vector still shares every untouched operation with its base.
+- **`run.py`** runs the vectors against `verifier.py`, then runs the cross-checks and the W3C cryptosuite test vector.
+- **`w3c-mldsa44-jcs-2024.json`** holds the `mldsa44-jcs-2024` test vector from [W3C Quantum-Resistant Cryptosuites v1.0](https://www.w3.org/TR/vc-di-quantum-resistant-1.0/), Appendix A: the unsigned document (Example 1), the ML-DSA-44 public key (Example 4), the canonical proof configuration and document (Examples 12 and 19), the hash data (Example 20) and the signed credential (Example 22).
 
 ## Running
 
+Requires Python 3 and pyca/cryptography 48 or later built against an OpenSSL with ML-DSA (the `cryptography.hazmat.primitives.asymmetric.mldsa` module).
+
 ```sh
-python3 -m venv .venv && .venv/bin/pip install cryptography
+python3 -m venv .venv && .venv/bin/pip install 'cryptography>=48'
 .venv/bin/python run.py        # summary: vector counts, pass/fail, cross-check, W3C checks
 .venv/bin/python run.py -v     # one line per vector, with the reason for each result
-.venv/bin/python gen.py        # regenerate vectors-final/ (overwrites it)
+.venv/bin/python gen.py        # regenerate vectors-final/ (deletes and rewrites it)
 ```
 
 The summary prints the following:
@@ -30,7 +33,7 @@ The summary prints the following:
 - the REQ IDs that are labeled;
 - the **extension cross-check**: every `verify` vector is run by a verifier that implements the toy extension and by one that implements none, and the two must never disagree on valid versus invalid;
 - extra registrar and resolver checks;
-- the 7 W3C `ecdsa-jcs-2019` P-256 test-vector checks.
+- 10 checks against the W3C `mldsa44-jcs-2024` test vector. The main one verifies Example 22's proof with Example 4's public key using this suite's own REQ-5-12 code (signed data = SHA-256 of the canonical proof configuration followed by SHA-256 of the canonical document; ML-DSA.Verify with an empty context string).
 
 ## Vector format
 
@@ -72,7 +75,7 @@ An implementer that does not support it must report `unsupported` for those vect
 
 **Names.**
 - `inv-*` and `ext-inv-*` are invalid.
-- `ext-uns-*` are unsupported.
+- `ext-uns-*` are unsupported. `ext-uns-key-*` contain a key whose key type is not in Table 1 (REQ-8-1): a P-256 key with the prefix `z`, an ML-DSA-65 key (`u`, multicodec `0x1211`), or a proof whose signer is a P-256 key.
 - `reg-*` are registrar vectors, and `res-*` are resolve vectors.
 - `table-N{n}-*` are the Appendix A approvals table.
 - `ATTACK-*` are attack scenarios from the spec review. Most are now rejected: they are invalid at verification or rejected by the registrar. Some still verify, because only the registrar's REQ-10-7 checks stop them. A few are accepted and acknowledged in §12. `expect.result` is authoritative, and `description` says which case applies.
@@ -82,9 +85,9 @@ An implementer that does not support it must report `unsupported` for those vect
 
 Every invalid, unsupported or rejected vector is **a valid base vector plus exactly one change**. The change is one semantic edit to one operation, such as dropping a signer, changing a member, or rotating a guardian's key just before the operation. It can also be an edit to the vector itself, such as removing a log from `resolver` or replacing the DID.
 
-After an edit to an operation, every affected signer re-signs as it would have done. The edit is therefore the only possible reason for the failure. Edits labeled "after signing", such as tampering, high-S signatures or unpaired surrogates, are deliberately not re-signed.
+After an edit to an operation, every affected signer re-signs as it would have done. The edit is therefore the only possible reason for the failure. Edits labeled "after signing", such as tampering, non-canonical or truncated `proofValue` encodings or unpaired surrogates, are deliberately not re-signed.
 
-Some changes cascade through the hash chain: changing the DID, an earlier operation, or another identity's log changes later `prev` values and versions. `run.py` prints how many log elements differ from the base: 211 differ in exactly one, and 19 differ in none because the change is to a vector field (`segment`, `pins`, `request`, `versionId`, `acceptedCreates`, `registrarDomain`).
+Some changes cascade through the hash chain: changing the DID, an earlier operation, or another identity's log changes later `prev` values and versions. `run.py` prints how many log elements differ from the base: 222 differ in exactly one, and 27 differ in none because the change is to a vector field (`segment`, `pins`, `request`, `versionId`, `acceptedCreates`, `registrarDomain`, `implemented`).
 
 Mutation vectors whose result is `valid` or `accepted` (`val-*`, some `reg-*`, `res-11-*`) are a base plus one change that the revision allows, for example a hash that is well formed but names nothing (REQ-6-2, 6-4 and 7-18 are syntactic since r7).
 
@@ -102,6 +105,7 @@ Mutation vectors whose result is `valid` or `accepted` (`val-*`, some `reg-*`, `
 | REQ-10-10 first sentence (root identity first), REQ-11-7, 11-8 (presentation, presented logs) | Procedure or presentation rules that have no observable result in this format. REQ-10-10's second sentence has `reg-inv-10-10-root-create`. |
 | Which logs an operation "involves" (REQ-10-7) | Defined since r7b. The verifier fetches exactly that list: new entries, approving guardians and successors, the guardian named with `evidence`, the successor being promoted or dropped, and the ward of an `acceptWard`. `reg-10-15-removed-guardian-forked` shows that an uninvolved guardian's log is not consulted. |
 | Duplicate JSON member names (REQ-5-1, I-JSON) | The vectors are stored as parsed JSON, so duplicates cannot be represented. |
+| REQ-5-11 `cryptosuite` that is implemented but is not the cryptosuite of the signer's key type (invalid) | Table 1 has one row, so an implemented cryptosuite always matches an implemented key type. A proof with another cryptosuite, or from a key of another type, is unsupported (REQ-8-1): `ext-uns-cryptosuite`, `ext-uns-key-signer`. `verifier.py` implements the check, table-driven. |
 | REQ-7-31 and REQ-7-35 in general | Their meaning depends on each extension. They are covered only through the toy extension. |
 
 Every other normative REQ appears in at least one `targets` label. `run.py` prints the full list.

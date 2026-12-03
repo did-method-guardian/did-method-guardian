@@ -1,6 +1,6 @@
 import type { Env } from "./env.js";
-import { getHeldKey, getNameEntry, getLoginSession, insertLoginSession, deleteLoginSession, getLog } from "./db.js";
-import { verifyCredential, randomSecret } from "./secretBox.js";
+import { getHeldKey, getNameEntry, getLoginSession, insertLoginSession, deleteLoginSession, getLog, upgradeLoginSecretHash } from "./db.js";
+import { hashPassword, needsRehash, verifyCredential, randomSecret } from "./secretBox.js";
 import { verifyLog, type Did } from "@did-guardian/lib";
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
@@ -89,6 +89,11 @@ export async function verifyLogin(env: Env, name: string, loginSecret: string): 
   if (!held || !held.login_secret_hash) return null;
   if (!(await verifyCredential(loginSecret, held.login_secret_hash))) return null;
   if (await isDeactivated(env, held.did as Did)) return null;
+  // The operator raised PBKDF2_ITERATIONS since this secret was hashed:
+  // store a hash at the current cost, now that the secret is known.
+  if (needsRehash(env, held.login_secret_hash)) {
+    await upgradeLoginSecretHash(env, held.did, held.login_secret_hash, await hashPassword(env, loginSecret));
+  }
   return held.did;
 }
 

@@ -10,6 +10,7 @@ import {
   verifyProofSignature,
 } from "./operations.js";
 import { checkApprovals } from "./rules.js";
+import { classifyKey } from "./crypto.js";
 import type { DataIntegrityProof, Did, Key, Log, Operation, State } from "./types.js";
 
 export type VerifyOutcome = "valid" | "invalid" | "unsupported";
@@ -49,7 +50,44 @@ function unsupportedReason(op: unknown, criticalBefore: string[], implementedExt
       }
     }
   }
+  for (const key of keysIn(op)) {
+    if (classifyKey(key).status === "unknown") return "REQ-8-1: a key's key type is not implemented";
+  }
   return undefined;
+}
+
+/**
+ * Every key in an operation (REQ-5-8): each string in a member named
+ * `keys`, at any depth, and the key of each proof's verificationMethod.
+ * The attestation is skipped; REQ-11-2 checks it during resolution.
+ */
+function keysIn(op: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) {
+      v.forEach(walk);
+    } else if (isPlainObject(v)) {
+      for (const [k, child] of Object.entries(v)) {
+        if (k === "keys" && Array.isArray(child)) out.push(...child.filter((x): x is string => typeof x === "string"));
+        else walk(child);
+      }
+    }
+  };
+  for (const [k, v] of Object.entries(op)) {
+    if (k === "attestation") continue;
+    if (k === "proof" && Array.isArray(v)) {
+      for (const p of v) {
+        if (isPlainObject(p) && typeof p.verificationMethod === "string") {
+          const key = keyOfVerificationMethod(p.verificationMethod);
+          if (key) out.push(key);
+        }
+      }
+      continue;
+    }
+    if (k === "keys" && Array.isArray(v)) out.push(...v.filter((x): x is string => typeof x === "string"));
+    else walk(v);
+  }
+  return out;
 }
 
 /** REQ-5-14: every proof's signature verifies with the key in its own verificationMethod. Returns the set of keys that approved (REQ-5-16), or a failure reason. */

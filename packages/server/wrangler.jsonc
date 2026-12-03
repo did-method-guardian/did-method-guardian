@@ -3,6 +3,10 @@
   "name": "guardian-server",
   "main": "src/index.ts",
   "compatibility_date": "2026-10-19",
+  // Enables Web Crypto ML-DSA-44 (FIPS 204), used for every did:guardian proof and
+  // access token. Without it the registrar falls back to pure-JS ML-DSA, which
+  // works but costs more CPU per request.
+  "compatibility_flags": ["webcrypto_modern_algorithms"],
   // This name/database_id pair is a placeholder -- each operator (including
   // zz's own deployment) creates their own D1 database and fills in a real
   // database_id here; see README.md for the full self-hosting setup.

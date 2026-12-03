@@ -14,8 +14,8 @@ import { join } from "node:path";
 
 export interface StoredKey {
   did?: string;
-  publicKey: string; // Multikey ('z'-prefixed base58btc)
-  privateKey: string; // base64url PKCS8
+  publicKey: string; // Multikey (ML-DSA-44, 'u'-prefixed base64url)
+  privateKey: string; // base64url of the 32-byte ML-DSA-44 seed
 }
 
 const SERVICE_NAME = "did-guardian";

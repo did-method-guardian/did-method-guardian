@@ -1,4 +1,4 @@
-import { anchorOf, checkMutuality, generateKeypair, multikeyToSpki, parseDid, parseGuardianDid, verifyLog, type CreateOp, type Did } from "@did-guardian/lib";
+import { anchorOf, checkMutuality, parseDid, parseGuardianDid, verifyLog, type CreateOp, type Did } from "@did-guardian/lib";
 import type { Env } from "./env.js";
 import { safeFormData } from "./http.js";
 import { makeResolveLog } from "./logResolver.js";
@@ -23,8 +23,8 @@ import {
   getVerifiedForwardingByDid,
   type OidcClientRow,
 } from "./db.js";
-import { encryptSecret, decryptSecret, randomSecret, hashSecret } from "./secretBox.js";
-import { importSigningKeypair, signJwt, verifyJwt, verifyPkce, decodeJwtUnsafe, type SigningKeypair } from "./jwt.js";
+import { constantTimeEqual, encryptSecret, decryptSecret, oidcKeyContext, randomSecret, hashSecret } from "./secretBox.js";
+import { generateSigningKey, importSigningKeypair, importVerifyJwk, signJwt, verifyJwt, verifyPkce, decodeJwtUnsafe, type JwtAlg, type JwtVerifyKey, type SigningKeypair } from "./jwt.js";
 import { verifyLogin, createLoginSession, resolveSession, readCookie, normalizeLoginIdentifier, isDeactivated } from "./login.js";
 import { html, escapeHtml, authPageShell } from "./htmlPage.js";
 
@@ -45,32 +45,43 @@ const AUTH_CODE_TTL_MS = 1000 * 60 * 5; // 5 minutes
 export async function requireClientAuth(client: OidcClientRow, clientSecret: string | undefined): Promise<boolean> {
   if (client.token_endpoint_auth_method === "none") return true;
   if (!clientSecret) return false;
-  return (await hashSecret(clientSecret)) === client.client_secret_hash;
+  return constantTimeEqual(await hashSecret(clientSecret), client.client_secret_hash);
 }
 const ID_TOKEN_TTL_S = 60 * 60; // 1 hour
 const REFRESH_TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 30; // 30 days
 
-async function getOrCreateSigningKeypair(env: Env): Promise<SigningKeypair> {
-  const existing = await getSigningKey(env);
-  if (existing) {
-    const privateKey = await decryptSecret(existing.private_key_enc, env.KEY_ENCRYPTION_KEY);
-    return importSigningKeypair(existing.public_key, privateKey, existing.kid);
+/** Whether this registrar offers ES256 ID tokens (OIDC_ES256, default enabled). */
+function es256Enabled(env: Env): boolean {
+  return env.OIDC_ES256 !== "disabled";
+}
+
+/** The ID token algorithms this registrar offers, preferred first. */
+function idTokenAlgs(env: Env): JwtAlg[] {
+  return es256Enabled(env) ? ["ML-DSA-44", "ES256"] : ["ML-DSA-44"];
+}
+
+/** The algorithm of a client's ID tokens: its registered choice, or ML-DSA-44 if that choice is ES256 and ES256 is disabled. */
+function idTokenAlgFor(env: Env, client: { id_token_signed_response_alg?: string } | null): JwtAlg {
+  return client?.id_token_signed_response_alg === "ES256" && es256Enabled(env) ? "ES256" : "ML-DSA-44";
+}
+
+/** This registrar's signing key for `alg`, generated and stored on first use. */
+async function getOrCreateSigningKeypair(env: Env, alg: JwtAlg): Promise<SigningKeypair> {
+  let row = await getSigningKey(env, alg);
+  if (!row) {
+    const key = await generateSigningKey(alg);
+    await insertSigningKey(env, {
+      alg,
+      kid: randomSecret().slice(0, 16),
+      public_key: key.publicKey,
+      private_key_enc: await encryptSecret(key.privateKey, env.KEY_ENCRYPTION_KEY, oidcKeyContext(alg, key.publicKey)),
+      created_at: new Date().toISOString(),
+    });
+    row = await getSigningKey(env, alg);
+    if (!row) throw new Error(`could not store the ${alg} signing key`);
   }
-  // Audit r4, fix D: generateKeypair's own public key is a Multikey
-  // (REQ-5-8, this method's own did:guardian wire format) -- this
-  // signing key has nothing to do with that; it's an ordinary JOSE/
-  // ES256 key, and importSigningKeypair (jwt.ts) expects base64url
-  // SPKI, the same format packages/lib's crypto.ts itself produces
-  // before Multikey-encoding it. On a fresh deployment (no row in
-  // oidc_signing_keys yet), storing and importing the raw Multikey
-  // string here made every /token call fail: importKey("spki", ...)
-  // rejected it outright.
-  const keypair = await generateKeypair();
-  const kid = randomSecret().slice(0, 16);
-  const publicKeySpki = multikeyToSpki(keypair.publicKey);
-  const privateKeyEnc = await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY);
-  await insertSigningKey(env, { kid, public_key: publicKeySpki, private_key_enc: privateKeyEnc, created_at: new Date().toISOString() });
-  return importSigningKeypair(publicKeySpki, keypair.privateKey, kid);
+  const privateKey = await decryptSecret(row.private_key_enc, env.KEY_ENCRYPTION_KEY, oidcKeyContext(alg, row.public_key));
+  return importSigningKeypair(alg, row.public_key, privateKey, row.kid);
 }
 
 function json(data: unknown, status = 200): Response {
@@ -182,7 +193,7 @@ export async function handleOidcRequest(request: Request, env: Env): Promise<Res
       response_types_supported: ["code"],
       grant_types_supported: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:token-exchange"],
       subject_types_supported: ["public"],
-      id_token_signing_alg_values_supported: ["ES256"],
+      id_token_signing_alg_values_supported: idTokenAlgs(env),
       code_challenge_methods_supported: ["S256"],
       scopes_supported: ["openid", "email", "create:managed-identity"],
       token_endpoint_auth_methods_supported: ["client_secret_basic", "client_secret_post", "none"],
@@ -205,8 +216,8 @@ export async function handleOidcRequest(request: Request, env: Env): Promise<Res
   }
 
   if (url.pathname === "/.well-known/jwks.json" && request.method === "GET") {
-    const keypair = await getOrCreateSigningKeypair(env);
-    return json({ keys: [{ ...keypair.publicKeyJwk, use: "sig", alg: "ES256", kid: keypair.kid }] });
+    const keys = await Promise.all(idTokenAlgs(env).map(async (alg) => (await getOrCreateSigningKeypair(env, alg)).publicKeyJwk));
+    return json({ keys });
   }
 
   if (url.pathname === "/oauth/register-client" && request.method === "POST") {
@@ -253,6 +264,7 @@ export interface RegisteredOidcClient {
   redirect_uris: string[];
   client_name: string;
   token_endpoint_auth_method: string;
+  id_token_signed_response_alg: JwtAlg;
   client_secret?: string;
   registration_access_token: string;
   registration_client_uri: string;
@@ -267,7 +279,13 @@ export interface RegisteredOidcClient {
  * different enough that sharing a validator wasn't worth it, but the
  * actual secret-generation and DB-write logic is identical either way).
  */
-export async function registerOidcClient(env: Env, redirectUris: string[], clientName: string, authMethod: "none" | "client_secret_basic"): Promise<RegisteredOidcClient> {
+export async function registerOidcClient(
+  env: Env,
+  redirectUris: string[],
+  clientName: string,
+  authMethod: "none" | "client_secret_basic",
+  idTokenAlg: JwtAlg = es256Enabled(env) ? "ES256" : "ML-DSA-44",
+): Promise<RegisteredOidcClient> {
   const clientId = randomSecret();
   const clientSecret = randomSecret(); // public clients still get a never-issued placeholder, see header comment
   const registrationAccessToken = randomSecret();
@@ -281,6 +299,7 @@ export async function registerOidcClient(env: Env, redirectUris: string[], clien
     token_endpoint_auth_method: authMethod,
     registration_access_token_hash: await hashSecret(registrationAccessToken),
     created_at: now,
+    id_token_signed_response_alg: idTokenAlg,
   });
 
   const response: RegisteredOidcClient = {
@@ -289,6 +308,7 @@ export async function registerOidcClient(env: Env, redirectUris: string[], clien
     redirect_uris: redirectUris,
     client_name: clientName,
     token_endpoint_auth_method: authMethod,
+    id_token_signed_response_alg: idTokenAlg,
     registration_access_token: registrationAccessToken,
     registration_client_uri: `https://${env.REGISTRAR_DOMAIN}/oauth/register-client/${clientId}`,
   };
@@ -303,14 +323,22 @@ async function handleRegisterClient(request: Request, env: Env): Promise<Respons
   } catch {
     return err("request body must be JSON", 400);
   }
-  const b = body as { redirect_uris?: unknown; client_name?: unknown; token_endpoint_auth_method?: unknown };
+  const b = body as { redirect_uris?: unknown; client_name?: unknown; token_endpoint_auth_method?: unknown; id_token_signed_response_alg?: unknown };
   if (!Array.isArray(b.redirect_uris) || b.redirect_uris.length === 0 || !b.redirect_uris.every((u) => typeof u === "string")) {
     return err("redirect_uris must be a non-empty array of strings", 400);
   }
   const authMethod = b.token_endpoint_auth_method === "none" ? "none" : "client_secret_basic";
   const clientName = typeof b.client_name === "string" ? b.client_name : "unnamed client";
 
-  const response = await registerOidcClient(env, b.redirect_uris as string[], clientName, authMethod);
+  let idTokenAlg: JwtAlg | undefined;
+  if (b.id_token_signed_response_alg !== undefined) {
+    if (typeof b.id_token_signed_response_alg !== "string" || !idTokenAlgs(env).includes(b.id_token_signed_response_alg as JwtAlg)) {
+      return json({ error: "invalid_client_metadata", error_description: `id_token_signed_response_alg must be one of ${idTokenAlgs(env).join(", ")}` }, 400);
+    }
+    idTokenAlg = b.id_token_signed_response_alg as JwtAlg;
+  }
+
+  const response = await registerOidcClient(env, b.redirect_uris as string[], clientName, authMethod, idTokenAlg);
   return json(response, 201);
 }
 
@@ -327,7 +355,7 @@ async function handleReadClientRegistration(request: Request, env: Env, clientId
   if (!token) return err("missing registration access token", 401);
 
   const client = await getOidcClient(env, clientId);
-  if (!client || client.registration_access_token_hash !== (await hashSecret(token))) {
+  if (!client || !client.registration_access_token_hash || !constantTimeEqual(client.registration_access_token_hash, await hashSecret(token))) {
     return err("invalid client_id or registration access token", 401);
   }
 
@@ -337,6 +365,7 @@ async function handleReadClientRegistration(request: Request, env: Env, clientId
     redirect_uris: JSON.parse(client.redirect_uris),
     client_name: client.name,
     token_endpoint_auth_method: client.token_endpoint_auth_method,
+    id_token_signed_response_alg: client.id_token_signed_response_alg,
     registration_client_uri: `https://${env.REGISTRAR_DOMAIN}/oauth/register-client/${client.client_id}`,
   });
 }
@@ -556,7 +585,8 @@ async function issueTokenPair(
   scope: string,
   resource?: string | null,
 ): Promise<{ idToken: string; accessToken: string }> {
-  const keypair = await getOrCreateSigningKeypair(env);
+  const accessKeypair = await getOrCreateSigningKeypair(env, "ML-DSA-44");
+  const idKeypair = await getOrCreateSigningKeypair(env, idTokenAlgFor(env, await getOidcClient(env, clientId)));
   const now = Math.floor(Date.now() / 1000);
   const aud = resource ?? clientId;
   // Duplicated directly into the id_token, not only reachable via a
@@ -567,14 +597,14 @@ async function issueTokenPair(
   const email = await emailClaims(env, wardDid as Did, scope.split(/\s+/).filter(Boolean));
   const idToken = await signJwt(
     { iss: `https://${env.REGISTRAR_DOMAIN}`, sub: wardDid, aud, iat: now, exp: now + ID_TOKEN_TTL_S, nonce: nonce ?? undefined, jti: randomSecret(), ...email },
-    keypair,
+    idKeypair,
   );
   // scope travels with the access token itself (not just the one-time auth
   // code/refresh-token row) so handleUserinfo can gate which claims it
   // returns without a second DB lookup.
   const accessToken = await signJwt(
     { iss: `https://${env.REGISTRAR_DOMAIN}`, sub: wardDid, aud, iat: now, exp: now + ID_TOKEN_TTL_S, typ: "access", scope, jti: randomSecret() },
-    keypair,
+    accessKeypair,
   );
   return { idToken, accessToken };
 }
@@ -590,7 +620,7 @@ async function issueTokenPair(
  * authenticated caller's own, separately-proven authority.
  */
 async function issueDelegatedAccessToken(env: Env, targetDid: string, actorDid: string, clientId: string, scope: string): Promise<string> {
-  const keypair = await getOrCreateSigningKeypair(env);
+  const keypair = await getOrCreateSigningKeypair(env, "ML-DSA-44");
   const now = Math.floor(Date.now() / 1000);
   return signJwt(
     {
@@ -878,14 +908,14 @@ export interface VerifiedAccessToken {
 }
 
 /** Fetches and caches-for-this-request a foreign registrar's own JWKS, importing the key matching `kid`. No local caching across requests yet -- correctness first; a real cache is a reasonable follow-up once this sees enough traffic to matter. */
-async function fetchForeignPublicKey(issuer: string, kid: string): Promise<CryptoKey | null> {
+async function fetchForeignPublicKey(issuer: string, kid: string): Promise<JwtVerifyKey | null> {
   try {
     const resp = await fetch(`${issuer}/.well-known/jwks.json`);
     if (!resp.ok) return null;
-    const jwks = (await resp.json()) as { keys?: Array<JsonWebKey & { kid?: string }> };
+    const jwks = (await resp.json()) as { keys?: Array<JsonWebKey & { kid?: string; pub?: string }> };
     const jwk = jwks.keys?.find((k) => k.kid === kid);
     if (!jwk) return null;
-    return await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+    return await importVerifyJwk(jwk);
   } catch {
     return null;
   }
@@ -919,15 +949,18 @@ async function fetchForeignPublicKey(issuer: string, kid: string): Promise<Crypt
 export async function verifyAccessToken(env: Env, token: string): Promise<VerifiedAccessToken | null> {
   const decoded = decodeJwtUnsafe(token);
   if (!decoded || typeof decoded.header.kid !== "string") return null;
+  // Access tokens are ML-DSA-44 only, from this registrar and from every
+  // federated issuer, so ECDSA forgery cannot produce one this registrar
+  // accepts. verifyJwt also checks that the header alg matches the key.
+  if (decoded.header.alg !== "ML-DSA-44") return null;
   const issuer = typeof decoded.payload.iss === "string" ? decoded.payload.iss : null;
   const selfIssuer = `https://${env.REGISTRAR_DOMAIN}`;
 
-  let publicKey: CryptoKey | null;
+  let publicKey: JwtVerifyKey | null;
   let checkLocalRevocation: boolean;
   let federatedHostname: string | undefined;
   if (issuer === selfIssuer) {
-    const keypair = await getOrCreateSigningKeypair(env);
-    publicKey = await crypto.subtle.importKey("jwk", keypair.publicKeyJwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]);
+    publicKey = (await getOrCreateSigningKeypair(env, "ML-DSA-44")).verifyKey;
     checkLocalRevocation = true;
   } else {
     const trusted = (env.FEDERATED_TRUSTED_ISSUERS ?? "").split(",").map((d) => d.trim()).filter(Boolean);
@@ -936,7 +969,7 @@ export async function verifyAccessToken(env: Env, token: string): Promise<Verifi
     checkLocalRevocation = false;
     federatedHostname = new URL(issuer).hostname;
   }
-  if (!publicKey) return null;
+  if (!publicKey || publicKey.alg !== "ML-DSA-44") return null;
 
   const payload = await verifyJwt(token, publicKey);
   if (!payload || typeof payload.sub !== "string") return null;

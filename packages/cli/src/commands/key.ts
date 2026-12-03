@@ -11,7 +11,7 @@ export function registerKeyCommand(program: Command): void {
 
   key
     .command("generate <label>")
-    .description("generate a P-256 keypair and save it under <label>")
+    .description("generate an ML-DSA-44 keypair and save it under <label>")
     .option("--keychain", "save to the OS keychain instead of a local file")
     .option("--force", "overwrite an existing saved key under this label")
     .action(async (label: string, opts: { keychain?: boolean; force?: boolean }) => {

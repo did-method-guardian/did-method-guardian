@@ -78,8 +78,8 @@ CREATE TABLE email_forwarding (
 );
 
 -- OpenID Connect provider.
-CREATE TABLE oidc_signing_key (
-  id INTEGER PRIMARY KEY CHECK (id = 1), -- one active signing key per deployment
+CREATE TABLE oidc_signing_keys (
+  alg TEXT PRIMARY KEY CHECK (alg IN ('ML-DSA-44', 'ES256')), -- one active signing key per algorithm
   kid TEXT NOT NULL,
   public_key TEXT NOT NULL,
   private_key_enc TEXT NOT NULL,
@@ -94,7 +94,8 @@ CREATE TABLE oidc_clients (
   created_at TEXT NOT NULL,
   token_endpoint_auth_method TEXT NOT NULL DEFAULT 'client_secret_basic',
   registration_access_token_hash TEXT,
-  trusted INTEGER NOT NULL DEFAULT 0
+  trusted INTEGER NOT NULL DEFAULT 0,
+  id_token_signed_response_alg TEXT NOT NULL DEFAULT 'ES256' CHECK (id_token_signed_response_alg IN ('ML-DSA-44', 'ES256'))
 );
 
 CREATE TABLE oidc_auth_codes (

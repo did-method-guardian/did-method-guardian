@@ -1,9 +1,17 @@
 import type { Env } from "./env.js";
 
-// AES-GCM encryption at rest for operational private keys, using the
-// deployment's own KEY_ENCRYPTION_KEY secret. Same approach zz's own worker
-// already uses for OAuth tokens -- not invented fresh here, just self-
-// contained since this is a separate repo with no code to share from zz.
+// AES-256-GCM encryption at rest for private keys, under the deployment's
+// KEY_ENCRYPTION_KEY secret (32 random bytes).
+//
+// Format: `v1.<key id>.<base64 iv>.<base64 ciphertext>`.
+// - The key id is the first 8 bytes of SHA-256 of the encryption key, in
+//   hex. It names the key a value was encrypted with, so a value encrypted
+//   under a different key fails with a clear error, and a later version can
+//   support more than one key (rotation) without changing stored data.
+// - The IV is 12 random bytes, new for every encryption.
+// - Every value is bound to a context (GCM additional authenticated data):
+//   the row it belongs to and its public key. A ciphertext copied into
+//   another row, or next to another public key, fails to decrypt.
 
 function toBytes(b64: string): Uint8Array {
   const bin = atob(b64);
@@ -20,15 +28,34 @@ function toBase64(bytes: Uint8Array | ArrayBuffer): string {
 }
 
 async function importAesKey(keyB64: string): Promise<CryptoKey> {
-  return crypto.subtle.importKey("raw", toBytes(keyB64) as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
+  const raw = toBytes(keyB64);
+  if (raw.length !== 32) throw new Error("KEY_ENCRYPTION_KEY must be 32 bytes, base64-encoded");
+  return crypto.subtle.importKey("raw", raw as BufferSource, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-/** Returns `<base64 iv>.<base64 ciphertext>`. */
-export async function encryptSecret(plaintext: string, keyB64: string): Promise<string> {
+/** The key id of an encryption key: the first 8 bytes of its SHA-256 digest, in hex. */
+export async function encryptionKeyId(keyB64: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", toBytes(keyB64) as BufferSource));
+  return Array.from(digest.slice(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The context of a key the registrar holds for an identity (held_keys, pending_recovery_keys). */
+export function heldKeyContext(did: string, publicKey: string): string {
+  return `did:guardian held key\n${did}\n${publicKey}`;
+}
+
+/** The context of one of the registrar's OIDC signing keys. */
+export function oidcKeyContext(alg: string, publicKey: string): string {
+  return `did:guardian oidc signing key\n${alg}\n${publicKey}`;
+}
+
+/** Encrypts `plaintext`, bound to `context`. Returns `v1.<key id>.<iv>.<ciphertext>`. */
+export async function encryptSecret(plaintext: string, keyB64: string, context: string): Promise<string> {
   const key = await importAesKey(keyB64);
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, new TextEncoder().encode(plaintext));
-  return `${toBase64(iv)}.${toBase64(ciphertext)}`;
+  const additionalData = new TextEncoder().encode(context);
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, key, new TextEncoder().encode(plaintext));
+  return `v1.${await encryptionKeyId(keyB64)}.${toBase64(iv)}.${toBase64(ciphertext)}`;
 }
 
 /** One-way hash for login secrets -- checked, never decrypted back. */
@@ -75,7 +102,13 @@ export async function hashPassword(env: Pick<Env, "PBKDF2_ITERATIONS">, password
   return `pbkdf2$${iterations}$${toBase64(salt)}$${toBase64(bits)}`;
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
+/** Whether a stored login secret hash is weaker than what hashPassword now produces: a bare SHA-256 digest, or PBKDF2 with fewer iterations than PBKDF2_ITERATIONS. */
+export function needsRehash(env: Pick<Env, "PBKDF2_ITERATIONS">, stored: string): boolean {
+  if (!stored.startsWith("pbkdf2$")) return true;
+  return Number(stored.split("$")[1]) < pbkdf2Iterations(env);
+}
+
+export function constantTimeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
@@ -97,11 +130,16 @@ export async function verifyCredential(plaintext: string, stored: string): Promi
   return constantTimeEqual(await hashSecret(plaintext), stored);
 }
 
-export async function decryptSecret(encoded: string, keyB64: string): Promise<string> {
-  const [ivB64, ctB64] = encoded.split(".");
+/** Decrypts a value from encryptSecret. Throws if it was encrypted under another key or for another context. */
+export async function decryptSecret(encoded: string, keyB64: string, context: string): Promise<string> {
+  const parts = encoded.split(".");
+  if (parts.length !== 4 || parts[0] !== "v1") throw new Error("unrecognized encrypted value format");
+  const [, keyId, ivB64, ctB64] = parts;
+  const currentId = await encryptionKeyId(keyB64);
+  if (keyId !== currentId) throw new Error(`this value was encrypted under key ${keyId}, but KEY_ENCRYPTION_KEY is key ${currentId}`);
   const key = await importAesKey(keyB64);
   const plaintext = await crypto.subtle.decrypt(
-    { name: "AES-GCM", iv: toBytes(ivB64) as BufferSource },
+    { name: "AES-GCM", iv: toBytes(ivB64) as BufferSource, additionalData: new TextEncoder().encode(context) },
     key,
     toBytes(ctB64) as BufferSource,
   );

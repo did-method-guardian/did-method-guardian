@@ -1,11 +1,8 @@
-"""Clean-room did:guardian verifier, spec revision r7 (sections 5-11)."""
-import copy, hashlib, re, urllib.parse
-from cryptography.hazmat.primitives.asymmetric import ec, utils
-from cryptography.hazmat.primitives import hashes
+"""Clean-room did:guardian verifier, spec v1.0.0 (sections 5-11): ML-DSA-44 keys, mldsa44-jcs-2024 proofs."""
+import base64, copy, hashlib, re, urllib.parse
+from cryptography.hazmat.primitives.asymmetric.mldsa import MLDSA44PublicKey
 from cryptography.exceptions import InvalidSignature
 
-P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
-MULTIKEY_P256 = b"\x80\x24"                     # REQ-5-8
 MAX_INT = 2**53 - 1
 CTX = ["https://www.w3.org/ns/did/v1", "https://w3id.org/security/multikey/v1"]
 
@@ -103,26 +100,89 @@ def keys_eq(a, b):
     return set(a) == set(b)
 
 
+# ------------------------------------------------------------- keys (§5.3, Table 1)
+# Table 1: key type -> (multibase prefix, multicodec code, key length, cryptosuite, signature length)
+MLDSA44_CODE = 0x1210
+MULTIKEY_MLDSA44 = b"\x90\x24"                 # unsigned-varint of 0x1210 (REQ-5-8)
+MLDSA44_KEY_LEN, MLDSA44_SIG_LEN = 1312, 2420  # REQ-5-9, REQ-5-13
+SUITE = "mldsa44-jcs-2024"                     # REQ-5-12
+KEY_TYPES = {("u", MLDSA44_CODE): {"name": "ML-DSA-44", "keylen": MLDSA44_KEY_LEN, "suite": SUITE, "siglen": MLDSA44_SIG_LEN}}
+SUITES = {t["suite"] for t in KEY_TYPES.values()}
+_B64U = re.compile(r"[A-Za-z0-9_-]*")
+
+
+def b64u_enc(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def b64u_dec(s):
+    """Canonical base64url without padding: the string must re-encode to itself (no padding, no other
+    alphabet, no nonzero trailing bits)."""
+    if not isinstance(s, str) or not _B64U.fullmatch(s) or len(s) % 4 == 1:
+        raise ValueError("not base64url without padding")
+    b = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    if b64u_enc(b) != s:
+        raise ValueError("non-canonical base64url")
+    return b
+
+
+def varint(b):
+    """Multiformats unsigned-varint: returns (value, length). Rejects truncated and non-minimal encodings."""
+    v = 0
+    for i in range(min(len(b), 9)):
+        v |= (b[i] & 0x7F) << (7 * i)
+        if not b[i] & 0x80:
+            if i > 0 and b[i] == 0:
+                raise ValueError("non-minimal varint")
+            return v, i + 1
+    raise ValueError("truncated varint")
+
+
+def key_type(k):
+    """REQ-5-8: the key type of a key is its multibase prefix and multicodec code. Returns (prefix, code),
+    or (prefix, None) if the prefix is not one this verifier implements (then the code cannot be read).
+    Raises Invalid if k is not a key at all, or a `u` key whose header cannot be decoded."""
+    if not isinstance(k, str) or not k:
+        raise Invalid("REQ-5-8", f"not a Multikey: {str(k)[:60]}")
+    if k[0] != "u":
+        return k[0], None
+    try:
+        raw = b64u_dec(k[1:])
+        code, n = varint(raw)
+    except ValueError as e:
+        raise Invalid("REQ-5-8", f"not a canonical Multikey ({e}): {k[:60]}")
+    return "u", code
+
+
+def unsupported_key(k):
+    """REQ-8-1: is k a key of a key type that this verifier does not implement?"""
+    try:
+        return key_type(k) not in KEY_TYPES
+    except Invalid:
+        return False                              # invalid, not unsupported: decode_key reports it
+
+
 def decode_key(k):
-    """REQ-5-8, REQ-5-9."""
+    """REQ-5-8, REQ-5-9. Returns the ML-DSA-44 public key."""
+    kt = key_type(k)
+    if kt not in KEY_TYPES:
+        raise Invalid("REQ-5-8", f"key type not in Table 1: {k[:60]}")    # op_unsupported reports these first
+    raw = b64u_dec(k[1:])
+    if raw[:2] != MULTIKEY_MLDSA44:
+        raise Invalid("REQ-5-8", f"bad Multikey header: {k[:60]}")
+    if len(raw) - 2 != KEY_TYPES[kt]["keylen"]:
+        raise Invalid("REQ-5-9", f"public key is {len(raw) - 2} bytes, not {KEY_TYPES[kt]['keylen']}")
     try:
-        assert isinstance(k, str) and k.startswith("z")
-        raw = b58dec(k[1:])
-        assert len(raw) == 35 and raw[:2] == MULTIKEY_P256 and raw[2] in (2, 3) and "z" + b58enc(raw) == k
+        return MLDSA44PublicKey.from_public_bytes(raw[2:])
     except Exception:
-        raise Invalid("REQ-5-8", f"not a P-256 Multikey: {str(k)[:60]}")
-    try:
-        return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw[2:])
-    except Exception:
-        raise Invalid("REQ-5-9", f"point not on P-256: {k[:60]}")
+        raise Invalid("REQ-5-9", f"not an ML-DSA-44 public key: {k[:60]}")
 
 
 def encode_key(pub):
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-    return "z" + b58enc(MULTIKEY_P256 + pub.public_bytes(Encoding.X962, PublicFormat.CompressedPoint))
+    return "u" + b64u_enc(MULTIKEY_MLDSA44 + pub.public_bytes_raw())
 
 
-# ------------------------------------------------------- ecdsa-jcs-2019 (REQ-5-12)
+# ------------------------------------------------------- mldsa44-jcs-2024 (REQ-5-12)
 def hash_data(document, proof):
     cfg = {k: v for k, v in proof.items() if k != "proofValue"}
     if "@context" in document:                    # cryptosuite rule; never true for operations
@@ -131,26 +191,21 @@ def hash_data(document, proof):
 
 
 def sign_jcs(priv, document, proof):
-    r, s = utils.decode_dss_signature(priv.sign(hash_data(document, proof), ec.ECDSA(hashes.SHA256(), deterministic_signing=True)))
-    s = min(s, P256_N - s)                        # REQ-5-13
-    return "z" + b58enc(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+    """ML-DSA.Sign over the 64-byte signed data, empty context string. Hedged (pyca offers no deterministic mode)."""
+    return "u" + b64u_enc(priv.sign(hash_data(document, proof)))
 
 
 def verify_jcs(pub, document, proof, req="REQ-5-14"):
     pv = proof.get("proofValue")
     try:
-        assert isinstance(pv, str) and pv.startswith("z")
-        raw = b58dec(pv[1:])
-        assert len(raw) == 64
-    except Exception:
-        raise Invalid("REQ-5-12", "proofValue is not a base58btc 64-byte signature")
-    r, s = int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")
-    if not (0 < r < P256_N and 0 < s < P256_N):
-        raise Invalid(req, "signature scalar out of range")
-    if s > P256_N // 2:
-        raise Invalid("REQ-5-13", "high-S signature")
+        assert isinstance(pv, str) and pv.startswith("u")
+        sig = b64u_dec(pv[1:])
+    except (AssertionError, ValueError):
+        raise Invalid("REQ-5-13", "proofValue is not canonical base64url with the prefix 'u'")
+    if len(sig) != MLDSA44_SIG_LEN:
+        raise Invalid("REQ-5-13", f"signature is {len(sig)} bytes, not {MLDSA44_SIG_LEN}")
     try:
-        pub.verify(utils.encode_dss_signature(r, s), hash_data(document, proof), ec.ECDSA(hashes.SHA256()))
+        pub.verify(sig, hash_data(document, proof))      # ML-DSA.Verify, empty context string
     except InvalidSignature:
         raise Invalid(req, "signature does not verify")
 
@@ -195,7 +250,8 @@ def path_segment(d):
 
 
 _B58C = "[1-9A-HJ-NP-Za-km-z]+"
-KEYREF = re.compile(f"did:key:(z{_B58C})#(z{_B58C})")
+KEYREF = re.compile(r"did:key:(u[A-Za-z0-9_-]+)#(u[A-Za-z0-9_-]+)")
+KEYREF_ANY = re.compile(r"did:key:([^#]+)#(.+)")
 ATTREF = re.compile(f"did:guardian:([^?#:]+)\\?versionId=(z{_B58C})#key-(0|[1-9][0-9]*)")
 
 
@@ -641,9 +697,11 @@ def check_op(did, op, idx, before, implemented=IMPLEMENTED, enforce_noncritical=
             raise Invalid("REQ-5-10", "proof entry is not an object")
         if set(p) != PROOF_MEMBERS or p["type"] != "DataIntegrityProof" or p["proofPurpose"] != "capabilityInvocation":
             raise Invalid("REQ-5-11", f"proof members/type/purpose {sorted(p)}")
-        if p["cryptosuite"] != "ecdsa-jcs-2019" or not isinstance(p["proofValue"], str):
+        if not isinstance(p["cryptosuite"], str) or p["cryptosuite"] not in SUITES or not isinstance(p["proofValue"], str):
             raise Invalid("REQ-5-12", f"cryptosuite {p['cryptosuite']!r}")
         k = parse_keyref(p["verificationMethod"])
+        if KEY_TYPES[key_type(k)]["suite"] != p["cryptosuite"]:
+            raise Invalid("REQ-5-11", f"cryptosuite {p['cryptosuite']} is not the cryptosuite of the signer's key type")
         if k in signers:
             raise Invalid("REQ-5-15", f"two proofs from {k[:20]}...")
         signers.append(k)
@@ -681,9 +739,27 @@ def op_unsupported(op, before, implemented):
         if isinstance(n, str) and n not in implemented:
             return f"critical extension not implemented: {n}"
     for p in op.get("proof", []) if isinstance(op.get("proof"), list) else []:
-        if isinstance(p, dict) and isinstance(p.get("cryptosuite"), str) and p["cryptosuite"] != "ecdsa-jcs-2019":
+        if isinstance(p, dict) and isinstance(p.get("cryptosuite"), str) and p["cryptosuite"] not in SUITES:
             return f"cryptosuite not implemented: {p['cryptosuite']}"
+    for k in op_keys(op):
+        if unsupported_key(k):
+            return f"key type not implemented: {k[:40]}..."
     return None
+
+
+def op_keys(op):
+    """REQ-8-1: the keys in an operation: its keys, the keys of every entry it carries, and the signer keys of its proofs."""
+    out = list(op.get("keys")) if isinstance(op.get("keys"), list) else []
+    es = list(op.get("guardians")) if isinstance(op.get("guardians"), list) else []
+    es += [op.get(m) for m in ("successor", "entry")]
+    for e in es:
+        if isinstance(e, dict) and isinstance(e.get("keys"), list):
+            out += e["keys"]
+    for p in op.get("proof") if isinstance(op.get("proof"), list) else []:
+        m = KEYREF_ANY.fullmatch(p.get("verificationMethod")) if isinstance(p, dict) and isinstance(p.get("verificationMethod"), str) else None
+        if m:
+            out += [m.group(1), m.group(2)]
+    return [k for k in out if isinstance(k, str)]
 
 
 def verify_log(did, log, implemented=IMPLEMENTED, enforce_noncritical=False):
@@ -762,7 +838,7 @@ def verify_attestation(did, log, resolver):
     if did == root_of(did):
         return True, "root identity: no attestation"
     a = log[0].get("attestation")
-    if isinstance(a, dict) and a.get("cryptosuite") != "ecdsa-jcs-2019":
+    if isinstance(a, dict) and isinstance(a.get("cryptosuite"), str) and a["cryptosuite"] not in SUITES:
         return None, "REQ-11-2: attestation cryptosuite not implemented (unsupported)"
     m = ATTREF.fullmatch(a.get("verificationMethod", "")) if isinstance(a, dict) else None
     if not m:

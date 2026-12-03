@@ -4,7 +4,7 @@
 /** REQ-4-1: "did:guardian:<domain>" (root) or "did:guardian:<domain>:<name>" (named). */
 export type Did = string;
 
-/** REQ-5-8: a P-256 public key, encoded as a Multikey. */
+/** REQ-5-8: a public key of a key type in Table 1, encoded as a Multikey. */
 export type Key = string;
 
 /** REQ-6-11: the value of `recovery`, `membership` or `removal`, or the value of `deactivation.threshold`. A given policy member's own allowed-values column (REQ-6-11/REQ-6-12) decides whether "any" is valid for it. */

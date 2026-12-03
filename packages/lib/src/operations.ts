@@ -1,4 +1,4 @@
-import { canonicalize, contentRef, fromMultibaseBase58btc, multikeyToSpki, sha256Bytes, signRawBytes, verifyRawBytes } from "./crypto.js";
+import { canonicalize, classifyKey, contentRef, fromMultibaseBase58btc, KEY_TYPES, ML_DSA_44, sha256Bytes, signRawBytes, verifyRawBytes } from "./crypto.js";
 import type { DataIntegrityProof, Did, Entry, Key, Operation, Service } from "./types.js";
 
 /** REQ-5-12 step 1: the document every proof (and the attestation) secures -- the operation with `proof` and `attestation` removed. */
@@ -23,9 +23,16 @@ export function anchorOf(create: { guardians?: unknown; successor?: unknown }): 
   return contentRef(rest);
 }
 
-const PROOF_CONFIG = { type: "DataIntegrityProof" as const, cryptosuite: "ecdsa-jcs-2019" as const, proofPurpose: "capabilityInvocation" as const };
+const PROOF_CONFIG = { type: "DataIntegrityProof" as const, proofPurpose: "capabilityInvocation" as const };
 
-/** REQ-5-12 steps 2-4: the signed data for ecdsa-jcs-2019 -- SHA-256(JCS(proof config)) followed by SHA-256(JCS(secured document)). */
+/** REQ-5-11: the cryptosuite for a key, from its key type in Table 1. */
+function cryptosuiteFor(key: Key): string {
+  const k = classifyKey(key);
+  if (k.status !== "valid") throw new Error(`not a key of a supported type: ${k.status === "invalid" ? k.reason : "unknown key type"}`);
+  return k.type.cryptosuite;
+}
+
+/** REQ-5-12 steps 1-3: the signed data -- SHA-256(JCS(proof config)) followed by SHA-256(JCS(secured document)). */
 async function signingInput(securedDoc: unknown, verificationMethod: string, cryptosuite: string): Promise<Uint8Array> {
   const proofConfig = { type: "DataIntegrityProof" as const, cryptosuite, verificationMethod, proofPurpose: "capabilityInvocation" as const };
   const configHash = await sha256Bytes(new TextEncoder().encode(canonicalize(proofConfig)));
@@ -39,24 +46,30 @@ async function signingInput(securedDoc: unknown, verificationMethod: string, cry
 /** REQ-5-11/REQ-5-12/REQ-5-13: builds a proof over `op`'s secured document for `key`. */
 export async function createProof(op: unknown, key: Key, privateKeyB64url: string): Promise<DataIntegrityProof> {
   const verificationMethod = keyReferenceVerificationMethod(key);
-  const proofValue = await signRawBytes(await signingInput(securedDocument(op as object), verificationMethod, PROOF_CONFIG.cryptosuite), privateKeyB64url);
-  return { ...PROOF_CONFIG, verificationMethod, proofValue };
+  const cryptosuite = cryptosuiteFor(key);
+  const proofValue = await signRawBytes(await signingInput(securedDocument(op as object), verificationMethod, cryptosuite), privateKeyB64url);
+  return { type: PROOF_CONFIG.type, cryptosuite, verificationMethod, proofPurpose: PROOF_CONFIG.proofPurpose, proofValue };
 }
 
 /** REQ-7-9: builds the registrar's attestation over `op`'s secured document, naming its own current version and key index. */
 export async function createAttestation(op: unknown, rootDid: string, version: string, index: number, privateKeyB64url: string): Promise<DataIntegrityProof> {
   const verificationMethod = `${rootDid}?versionId=${version}#key-${index}`;
-  const proofValue = await signRawBytes(await signingInput(securedDocument(op as object), verificationMethod, PROOF_CONFIG.cryptosuite), privateKeyB64url);
-  return { ...PROOF_CONFIG, verificationMethod, proofValue };
+  const cryptosuite = ML_DSA_44.cryptosuite; // the only key type a root key can have in this version
+  const proofValue = await signRawBytes(await signingInput(securedDocument(op as object), verificationMethod, cryptosuite), privateKeyB64url);
+  return { type: PROOF_CONFIG.type, cryptosuite, verificationMethod, proofPurpose: PROOF_CONFIG.proofPurpose, proofValue };
 }
 
 /** REQ-5-14: the signature verifies with `key`, over `op`'s secured document. Also used to verify an attestation, given the resolved root key and version (REQ-11-2) -- cryptosuite is read from the proof itself since REQ-7-9 allows it to differ. */
 export async function verifyProofSignature(op: unknown, proof: DataIntegrityProof, key: Key): Promise<boolean> {
-  if (proof.cryptosuite !== "ecdsa-jcs-2019") return false; // this library implements only ecdsa-jcs-2019; REQ-8-1/REQ-11-2 report "unsupported" at the caller, before ever reaching this
+  // The cryptosuite must be the one of the key's type (REQ-5-11). An
+  // unknown cryptosuite or key type is reported "unsupported" by the
+  // caller (REQ-8-1/REQ-11-2) before this is reached.
+  const k = classifyKey(key);
+  if (k.status !== "valid" || proof.cryptosuite !== k.type.cryptosuite) return false;
   return verifyRawBytes(await signingInput(securedDocument(op as object), proof.verificationMethod, proof.cryptosuite), proof.proofValue, key);
 }
 
-const KEY_REFERENCE_RE = /^did:key:(z[^#]+)#(z[^#]+)$/;
+const KEY_REFERENCE_RE = /^did:key:([^#]+)#([^#]+)$/;
 
 /** REQ-5-11: an ordinary proof's verificationMethod is always a key reference. Returns the key, or undefined if it doesn't match that form. */
 export function keyOfVerificationMethod(vm: string): Key | undefined {
@@ -137,9 +150,9 @@ export function checkProofShape(proof: unknown, allowAnyCryptosuite = false): Sh
   // A cryptosuite this library doesn't implement is a REQ-8-1 "unsupported"
   // condition, checked by the caller before the ordinary steps -- never a
   // shape violation (REQ-5-11 requires only that it be a string; the
-  // specific value "ecdsa-jcs-2019" is this method's one defined
-  // cryptosuite, not a shape constraint on every proof everywhere -- REQ-7-9
-  // lets the attestation use another).
+  // specific value is set by the signer's key type in Table 1, not a
+  // shape constraint on every proof everywhere -- REQ-7-9 lets the
+  // attestation use another).
   if (proof.proofPurpose !== "capabilityInvocation") return invalid('REQ-5-11: proofPurpose must be "capabilityInvocation"');
   if (typeof proof.proofValue !== "string") return invalid("REQ-5-11: proofValue must be a string");
   if (typeof proof.verificationMethod !== "string") return invalid("REQ-5-11: verificationMethod must be a string");
@@ -149,10 +162,10 @@ export function checkProofShape(proof: unknown, allowAnyCryptosuite = false): Sh
   return VALID;
 }
 
-/** REQ-8-1: this library implements only ecdsa-jcs-2019. A proof naming any other cryptosuite makes the operation it's on unsupported, never invalid. */
-export const SUPPORTED_CRYPTOSUITE = "ecdsa-jcs-2019";
+/** REQ-8-1: the cryptosuites of the key types this library implements (Table 1). A proof naming any other cryptosuite makes the operation it's on unsupported, never invalid. */
+export const SUPPORTED_CRYPTOSUITES: ReadonlySet<string> = new Set(KEY_TYPES.map((t) => t.cryptosuite));
 export function isSupportedCryptosuite(cryptosuite: string): boolean {
-  return cryptosuite === SUPPORTED_CRYPTOSUITE;
+  return SUPPORTED_CRYPTOSUITES.has(cryptosuite);
 }
 
 /** REQ-8-1: the operation types this library implements. */
@@ -176,15 +189,9 @@ export function checkProofArrayShape(proof: unknown): ShapeResult {
   return VALID;
 }
 
-/** REQ-5-8/REQ-5-9: a Multikey-encoded P-256 public key, decoding to a point on the curve. */
+/** REQ-5-8/REQ-5-9: a canonically encoded Multikey of a key type in Table 1, with that type's key length. */
 export function isValidKey(key: unknown): boolean {
-  if (typeof key !== "string") return false;
-  try {
-    multikeyToSpki(key);
-    return true;
-  } catch {
-    return false;
-  }
+  return classifyKey(key).status === "valid";
 }
 
 /** REQ-5-6: a hash -- a sha2-256 multihash, base58btc-encoded with the multibase prefix "z". Used wherever a member is specifically a hash (entry.anchor, entry.consent, removeGuardian.evidence), as opposed to any opaque string. */
@@ -250,7 +257,10 @@ export function startsWithKeyFragmentAfterDecoding(id: string): boolean {
 export function checkKeysShape(keys: unknown): ShapeResult {
   if (!Array.isArray(keys)) return invalid("keys must be an array");
   if (keys.length < 1 || keys.length > 8) return invalid("REQ-6-1: keys must contain 1 to 8 entries");
-  if (keys.some((k) => !isValidKey(k))) return invalid("REQ-5-8: every key must be a Multikey-encoded P-256 public key");
+  for (const k of keys) {
+    const c = classifyKey(k);
+    if (c.status !== "valid") return invalid(c.status === "invalid" ? c.reason : "REQ-5-8: every key must be of a key type in Table 1");
+  }
   if (new Set(keys).size !== keys.length) return invalid("REQ-6-1: keys must be distinct");
   return VALID;
 }

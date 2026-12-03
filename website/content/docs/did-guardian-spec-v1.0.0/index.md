@@ -7,7 +7,7 @@ status: Stable
 date: '2026-10-24'
 editors:
   - Troy Howard
-updated_at: '2026-11-24'
+updated_at: '2026-12-03'
 ---
 <script type="application/ld+json">
 {
@@ -22,7 +22,7 @@ updated_at: '2026-11-24'
 
 # The did:guardian Method, v1.0.0
 
-Status: Stable, 2026-11-24.
+Status: Stable, 2026-12-03.
 
 ## 1. Overview
 
@@ -57,7 +57,7 @@ This specification defines requirements for identities, registrars and resolvers
 : The values that result from applying every operation of a log in order ([Section 6](#6-state)).
 
 **key**
-: A [P-256](https://csrc.nist.gov/pubs/fips/186-5/final) public key.
+: A public key of a key type in [Table 1](#table-1-key-types).
 
 **guardian**
 : An identity named in another identity's `guardians`.
@@ -140,9 +140,17 @@ The operation hash of an operation is the hash of the complete operation.
 
 ### 5.3 Keys
 
-<a id="req-5-8"></a>[**REQ-5-8.**](#req-5-8) A key *MUST* be a P-256 public key encoded as a [Multikey](https://www.w3.org/TR/controller-document/#Multikey): the bytes `0x80 0x24` (the unsigned-varint encoding of [multicodec](https://github.com/multiformats/multicodec) `0x1200`), followed by the 33-byte compressed point, encoded as base58btc with the multibase prefix `z`.
+<a id="table-1-key-types"></a>**Table 1. Key types**
 
-<a id="req-5-9"></a>[**REQ-5-9.**](#req-5-9) The compressed point *MUST* decode to a point on the P-256 curve.
+| Key type | Multibase prefix | Multicodec | Header bytes | Key length | Cryptosuite | Signature length |
+|---|---|---|---|---|---|---|
+| ML-DSA-44 ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)) | `u` (base64url without padding) | `0x1210` | `0x90 0x24` | 1312 bytes | `mldsa44-jcs-2024` | 2420 bytes |
+
+<a id="req-5-8"></a>[**REQ-5-8.**](#req-5-8) A key *MUST* be a public key of a key type in Table 1, encoded as a [Multikey](https://www.w3.org/TR/controller-document/#Multikey): the header bytes (the unsigned-varint encoding of the [multicodec](https://github.com/multiformats/multicodec) code), followed by the public key, encoded with the multibase prefix. The encoding *MUST* be canonical: decoding the key and encoding the result again produces the same string. The key type of a key is given by its multibase prefix and its multicodec code.
+
+<a id="req-5-9"></a>[**REQ-5-9.**](#req-5-9) The public key after the header bytes *MUST* have the key length in Table 1.
+
+A later version of this specification can add key types to Table 1. A verifier reports an operation that contains a key of a type it does not implement as unsupported ([REQ-8-1](#req-8-1)).
 
 ### 5.4 Proofs
 
@@ -153,20 +161,20 @@ The operation hash of an operation is the hash of the complete operation.
 | Member | Value |
 |---|---|
 | `type` | `"DataIntegrityProof"` |
-| `cryptosuite` | `"ecdsa-jcs-2019"` |
+| `cryptosuite` | the cryptosuite of the key type of the signer's key in Table 1 |
 | `verificationMethod` | `did:key:<key>#<key>` |
 | `proofPurpose` | `"capabilityInvocation"` |
 | `proofValue` | the signature |
 
-<a id="req-5-12"></a>[**REQ-5-12.**](#req-5-12) Proofs *MUST* be created and verified with the `ecdsa-jcs-2019` cryptosuite ([W3C Data Integrity ECDSA Cryptosuites v1.0](https://www.w3.org/TR/vc-di-ecdsa/)), as follows:
+<a id="req-5-12"></a>[**REQ-5-12.**](#req-5-12) Proofs *MUST* be created and verified with the `mldsa44-jcs-2024` cryptosuite ([W3C Quantum-Resistant Cryptosuites v1.0](https://www.w3.org/TR/vc-di-quantum-resistant-1.0/)), as follows:
 
 1. The secured document is the operation with the `proof` and `attestation` members removed.
 2. The proof configuration is the proof with the `proofValue` member removed.
 3. The signed data is the SHA-256 digest of the canonical proof configuration, followed by the SHA-256 digest of the canonical secured document.
-4. The signature is an ECDSA P-256 signature over the signed data, using SHA-256.
-5. `proofValue` is the 64-byte signature value, R followed by S, encoded as base58btc with the multibase prefix `z`.
+4. The signature is an ML-DSA-44 signature over the signed data, created with ML-DSA.Sign and verified with ML-DSA.Verify ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), with an empty context string.
+5. `proofValue` is the signature, encoded as base64url without padding with the multibase prefix `u`.
 
-<a id="req-5-13"></a>[**REQ-5-13.**](#req-5-13) The signature *MUST* use the low-S form. A verifier *MUST* reject a signature whose S value is greater than half the order of the P-256 curve.
+<a id="req-5-13"></a>[**REQ-5-13.**](#req-5-13) The signature in `proofValue` *MUST* have the signature length in Table 1, and its encoding *MUST* be canonical: decoding it and encoding the result again produces the same string. A verifier *MUST* reject any other `proofValue`.
 
 <a id="req-5-14"></a>[**REQ-5-14.**](#req-5-14) The signer of a proof is the key in its `verificationMethod`. A proof is valid if its signature verifies with that key.
 
@@ -360,7 +368,7 @@ For a `create`, there is no current key, guardian or successor, and N is 0.
 
 ## 8. Verification
 
-<a id="req-8-1"></a>[**REQ-8-1.**](#req-8-1) A verifier *MUST* verify the log of a DID by the following steps, and report one of three results. An operation is **unsupported** if the state's `critical` before it, or the operation's `critical`, names an extension that the verifier does not implement, or if its `type`, or the `cryptosuite` of one of its proofs, has a value that the verifier does not implement. The verifier processes operations in order and stops at the first operation that is unsupported or that fails a step. Within one operation, the unsupported conditions are checked before the steps. It reports **unsupported** or **invalid** for that operation, or **valid** if no operation stops it. A verifier *MUST NOT* treat an unsupported log as valid.
+<a id="req-8-1"></a>[**REQ-8-1.**](#req-8-1) A verifier *MUST* verify the log of a DID by the following steps, and report one of three results. An operation is **unsupported** if the state's `critical` before it, or the operation's `critical`, names an extension that the verifier does not implement, or if its `type`, the `cryptosuite` of one of its proofs, or the key type of a key in it ([REQ-5-8](#req-5-8)), has a value that the verifier does not implement. The verifier processes operations in order and stops at the first operation that is unsupported or that fails a step. Within one operation, the unsupported conditions are checked before the steps. It reports **unsupported** or **invalid** for that operation, or **valid** if no operation stops it. A verifier *MUST NOT* treat an unsupported log as valid.
 
 1. The log is a non-empty array of operations.
 2. The first operation is a `create` whose `did` equals the DID.
@@ -530,7 +538,9 @@ This section is non-normative.
 
 **One-sided records.** Any identity can record `acceptWard` for any ward. A guardianship is mutual only when [REQ-11-5](#req-11-5) reports it.
 
-**Unsupported operations.** A registrar, or a party that presents a log, can append an operation with an unknown `type` or `cryptosuite`. A verifier then reports the log as unsupported. This has the same effect as withholding the log.
+**Unsupported operations.** A registrar, or a party that presents a log, can append an operation with an unknown `type`, `cryptosuite` or key type. A verifier then reports the log as unsupported. This has the same effect as withholding the log.
+
+**Quantum computers.** Every signature in a log is an ML-DSA-44 signature ([FIPS 204](https://csrc.nist.gov/pubs/fips/204/final)), and every hash is SHA-256. Both are designed to resist attacks by quantum computers; ML-DSA-44 targets NIST security category 2. Logs are public and contain no secrets, so recording them today gives an attacker nothing to decrypt later. A party that could forge ML-DSA-44 signatures could forge any operation for any published key, including an operation that replaces keys, so replacing keys after such a break would not help. A later version of this specification would then add a key type to [Table 1](#table-1-key-types), and identities would replace their keys with keys of that type before the break became practical. The hash chain, anchors and recorded versions depend on SHA-256 whatever the key type. The `mldsa44-jcs-2024` cryptosuite is defined in a W3C Working Draft, which can change; [REQ-5-12](#req-5-12) defines the steps this method uses, so a change to that draft does not change this method.
 
 **Forks.** Any party that holds the keys can sign two different operations with the same `prev`. Any party can also remove an unneeded proof from an operation, which produces a different operation hash. A registrar accepts only one operation for each `prev` ([REQ-10-8](#req-10-8)). Resolvers detect a fork by the recorded version ([REQ-11-4](#req-11-4)).
 
@@ -571,7 +581,7 @@ Bob agrees to guard Alice. Alice's client computes the anchor of her `create`, w
   "type": "acceptWard",
   "ward": {"did": "did:guardian:acme.com:alice", "anchor": "zQmAliceAnchor…"},
   "prev": "zQmBob1…",
-  "proof": [{"verificationMethod": "did:key:zDnaeBob…#zDnaeBob…", "…": "…"}]
+  "proof": [{"verificationMethod": "did:key:ukCQBob…#ukCQBob…", "…": "…"}]
 }
 ```
 
@@ -581,12 +591,12 @@ Bob's `acceptWard` has operation hash `zQmBobAccept…`. Alice's `create` names 
 {
   "type": "create",
   "did": "did:guardian:acme.com:alice",
-  "keys": ["zDnaeAlice…"],
+  "keys": ["ukCQAlice…"],
   "guardians": [
     {
       "did": "did:guardian:acme.com:bob",
       "anchor": "zQmBobAnchor…",
-      "keys": ["zDnaeBob…"],
+      "keys": ["ukCQBob…"],
       "consent": "zQmBobAccept…"
     }
   ],
@@ -596,24 +606,24 @@ Bob's `acceptWard` has operation hash `zQmBobAccept…`. Alice's `create` names 
   "alsoKnownAs": [],
   "prev": null,
   "proof": [
-    {"verificationMethod": "did:key:zDnaeAlice…#zDnaeAlice…", "…": "…"},
-    {"verificationMethod": "did:key:zDnaeBob…#zDnaeBob…", "…": "…"}
+    {"verificationMethod": "did:key:ukCQAlice…#ukCQAlice…", "…": "…"},
+    {"verificationMethod": "did:key:ukCQBob…#ukCQBob…", "…": "…"}
   ],
   "attestation": {"verificationMethod": "did:guardian:acme.com?versionId=zQmRoot…#key-0", "…": "…"}
 }
 ```
 
-Bob replaces the key in his log, then updates his entry in Alice's log. In this example, `zDnaeBob…` sorts before `zDnaeBobNew…`; real keys sort by their full encoded values ([REQ-5-10](#req-5-10)):
+Bob replaces the key in his log, then updates his entry in Alice's log. In this example, `ukCQBob…` sorts before `ukCQBobNew…`; real keys sort by their full encoded values ([REQ-5-10](#req-5-10)):
 
 ```json {linenos=false}
 {
   "type": "updateGuardian",
   "guardian": "did:guardian:acme.com:bob",
-  "keys": ["zDnaeBobNew…"],
+  "keys": ["ukCQBobNew…"],
   "prev": "zQmAliceCreate…",
   "proof": [
-    {"verificationMethod": "did:key:zDnaeBob…#zDnaeBob…", "…": "…"},
-    {"verificationMethod": "did:key:zDnaeBobNew…#zDnaeBobNew…", "…": "…"}
+    {"verificationMethod": "did:key:ukCQBob…#ukCQBob…", "…": "…"},
+    {"verificationMethod": "did:key:ukCQBobNew…#ukCQBobNew…", "…": "…"}
   ]
 }
 ```

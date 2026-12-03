@@ -9,8 +9,6 @@ import {
   createAttestation,
   generateKeypair,
   operationHash,
-  multikeyToSpki,
-  toMultibaseBase58btc,
   DEFAULT_POLICY,
 } from "../src/index.js";
 import type { CreateOp, Did, Log, LogResolver } from "../src/index.js";
@@ -54,31 +52,6 @@ test("F-8: resolve() with versionId reports invalid (not a thrown exception) on 
     const result = await resolve(did, brokenLog, resolveLog, new Set(), "zSomeHash");
     assert.equal(result.result, "invalid");
   });
-});
-
-// --- F-9: an out-of-range x coordinate must be rejected --------------------
-
-test("F-9: multikeyToSpki rejects a compressed point whose x coordinate is >= the field prime p", () => {
-  // Build a syntactically-canonical Multikey (80 24 prefix, 35 bytes)
-  // whose embedded x coordinate is deliberately p (the field prime) --
-  // never a valid coordinate, since every element of the field is < p.
-  const P256_P = 0xffffffff00000001000000000000000000000000ffffffffffffffffffffffffn;
-  const xBytes = new Uint8Array(32);
-  let v = P256_P;
-  for (let i = 31; i >= 0; i--) {
-    xBytes[i] = Number(v & 0xffn);
-    v >>= 8n;
-  }
-  const compressed = new Uint8Array(33);
-  compressed[0] = 0x02;
-  compressed.set(xBytes, 1);
-  const multicodecBytes = new Uint8Array(35);
-  multicodecBytes[0] = 0x80;
-  multicodecBytes[1] = 0x24;
-  multicodecBytes.set(compressed, 2);
-  const bogusKey = toMultibaseBase58btc(multicodecBytes);
-
-  assert.throws(() => multikeyToSpki(bogusKey as never), /x coordinate/);
 });
 
 // --- F-10: attestation versionId must be a hash -----------------------------

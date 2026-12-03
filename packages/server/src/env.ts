@@ -14,6 +14,11 @@ export interface Env {
   // limit. On a paid plan, set 600000 (OWASP's recommendation). Values
   // below 100,000 are rejected.
   PBKDF2_ITERATIONS?: string;
+  // "enabled" (default, unset means enabled) offers ES256 for ID tokens,
+  // for relying parties whose libraries cannot verify ML-DSA-44 yet.
+  // "disabled" makes every token ML-DSA-44 and removes the ES256 key from
+  // the JWKS. Access tokens are always ML-DSA-44 either way.
+  OIDC_ES256?: "enabled" | "disabled";
   // Comma-separated registrar domains whose own access tokens this
   // instance accepts at bearer-token-gated endpoints (verifyAccessToken),
   // not just its own -- the Managed Identity API's own real need: a

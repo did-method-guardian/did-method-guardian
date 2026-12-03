@@ -37,7 +37,7 @@ import { makeResolveLog } from "./logResolver.js";
 import { signAttestation } from "./signing.js";
 import { RegistrarError } from "./registrarError.js";
 import { didFor, type Env } from "./env.js";
-import { encryptSecret, hashPassword, hashSecret, randomSecret } from "./secretBox.js";
+import { encryptSecret, hashPassword, heldKeyContext, randomSecret } from "./secretBox.js";
 
 export { RegistrarError };
 
@@ -78,7 +78,7 @@ export async function ensureRootIdentity(env: Env): Promise<Did> {
     // hashed and stored yet (e.g. set on an already-provisioned deployment).
     if (env.ROOT_WARD_LOGIN_SECRET) {
       const held = await getHeldKey(env, rootDid);
-      if (held && !held.login_secret_hash) await setHeldKeyLoginSecretHash(env, rootDid, await hashSecret(env.ROOT_WARD_LOGIN_SECRET));
+      if (held && !held.login_secret_hash) await setHeldKeyLoginSecretHash(env, rootDid, await hashPassword(env, env.ROOT_WARD_LOGIN_SECRET));
     }
     return rootDid;
   }
@@ -119,8 +119,8 @@ export async function ensureRootIdentity(env: Env): Promise<Did> {
   await insertHeldKey(env, {
     did: rootDid,
     public_key: keypair.publicKey,
-    private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY),
-    login_secret_hash: env.ROOT_WARD_LOGIN_SECRET ? await hashSecret(env.ROOT_WARD_LOGIN_SECRET) : null,
+    private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY, heldKeyContext(rootDid, keypair.publicKey)),
+    login_secret_hash: env.ROOT_WARD_LOGIN_SECRET ? await hashPassword(env, env.ROOT_WARD_LOGIN_SECRET) : null,
     created_at: now,
   });
   return rootDid;

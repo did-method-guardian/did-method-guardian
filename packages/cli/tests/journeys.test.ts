@@ -24,6 +24,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { Command } from "commander";
+import { verifyRawBytes, toMultibaseBase64url, ML_DSA_44 } from "@did-guardian/lib";
 import { registerKeyCommand } from "../src/commands/key.js";
 import { registerCreateCommand } from "../src/commands/create.js";
 import { registerRegisterCommand } from "../src/commands/register.js";
@@ -533,8 +534,20 @@ test("journey: custom OIDC login (custom-oidc-login guide: discovery, confidenti
   const secret = extractLoginSecret((await cli(["register", name, "--registrar", DOMAIN])).stdout);
 
   // 1. Check the provider.
-  const disco = (await (await fetch(`https://${DOMAIN}/.well-known/openid-configuration`)).json()) as { issuer: string; code_challenge_methods_supported: string[]; scopes_supported: string[] };
+  const disco = (await (await fetch(`https://${DOMAIN}/.well-known/openid-configuration`)).json()) as { issuer: string; code_challenge_methods_supported: string[]; scopes_supported: string[]; id_token_signing_alg_values_supported: string[] };
   assert.equal(disco.issuer, `https://${DOMAIN}`);
+  assert.deepEqual(disco.id_token_signing_alg_values_supported, ["ML-DSA-44", "ES256"]);
+  const jwks = (await (await fetch(`https://${DOMAIN}/.well-known/jwks.json`)).json()) as { keys: Array<{ kty: string; alg: string; kid: string; pub?: string }> };
+  assert.deepEqual(jwks.keys.map((k) => `${k.kty}/${k.alg}`), ["AKP/ML-DSA-44", "EC/ES256"]);
+  // Verifies a JWT signed with the registrar's ML-DSA-44 key (RFC 9964), independently of the registrar's own code.
+  const verifyMlDsaJwt = async (jwt: string): Promise<boolean> => {
+    const [h, p, sig] = jwt.split(".");
+    const kid = (JSON.parse(Buffer.from(h, "base64url").toString()) as { kid: string }).kid;
+    const jwk = jwks.keys.find((k) => k.kid === kid && k.alg === "ML-DSA-44");
+    if (!jwk?.pub) return false;
+    const multikey = toMultibaseBase64url(new Uint8Array([...ML_DSA_44.header, ...Buffer.from(jwk.pub, "base64url")]));
+    return verifyRawBytes(new TextEncoder().encode(`${h}.${p}`), "u" + sig, multikey);
+  };
   assert.deepEqual(disco.code_challenge_methods_supported, ["S256"]);
   assert.deepEqual(disco.scopes_supported, ["openid", "email", "create:managed-identity"]);
 
@@ -567,8 +580,10 @@ test("journey: custom OIDC login (custom-oidc-login guide: discovery, confidenti
 
   // Result: claims and validation rules the guide states.
   const claims = (jwt: string) => JSON.parse(Buffer.from(jwt.split(".")[1], "base64url").toString()) as Record<string, unknown>;
-  const header = JSON.parse(Buffer.from(tok.id_token.split(".")[0], "base64url").toString()) as { alg: string };
-  assert.equal(header.alg, "ES256");
+  const alg = (jwt: string) => (JSON.parse(Buffer.from(jwt.split(".")[0], "base64url").toString()) as { alg: string }).alg;
+  assert.equal(alg(tok.id_token), "ES256", "ID tokens default to ES256 for relying-party compatibility");
+  assert.equal(alg(tok.access_token), "ML-DSA-44", "access tokens are always ML-DSA-44");
+  assert.ok(await verifyMlDsaJwt(tok.access_token), "the access token verifies with the published ML-DSA-44 key");
   for (const t of [tok.id_token, tok.access_token]) {
     const c = claims(t);
     assert.equal(c.iss, `https://${DOMAIN}`);
@@ -593,4 +608,19 @@ test("journey: custom OIDC login (custom-oidc-login guide: discovery, confidenti
   assert.equal(refresh.status, 200);
   const refreshed = (await refresh.json()) as { refresh_token: string };
   assert.ok(refreshed.refresh_token && refreshed.refresh_token !== tok.refresh_token);
+
+  // A client that asks for ML-DSA-44 ID tokens gets them.
+  const pqReg = await fetch(`https://${DOMAIN}/oauth/register-client`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://rp.example/cb"], client_name: "PQ App", id_token_signed_response_alg: "ML-DSA-44" }) });
+  const pqClient = (await pqReg.json()) as { client_id: string; client_secret: string; id_token_signed_response_alg: string };
+  assert.equal(pqClient.id_token_signed_response_alg, "ML-DSA-44");
+  const pqAuthorizeUrl = authorizeUrl.replace(`client_id=${client.client_id}`, `client_id=${pqClient.client_id}`);
+  const pqConsent = await fetch(pqAuthorizeUrl, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie: `gw_session=${cookie![1]}` }, redirect: "manual", body: new URLSearchParams({ consent: "allow" }) });
+  const pqCode = new URL(pqConsent.headers.get("location")!).searchParams.get("code")!;
+  const pqBasic = `Basic ${Buffer.from(`${pqClient.client_id}:${pqClient.client_secret}`).toString("base64")}`;
+  const pqTok = (await (await fetch(`https://${DOMAIN}/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", authorization: pqBasic }, body: new URLSearchParams({ grant_type: "authorization_code", code: pqCode, redirect_uri: "https://rp.example/cb", code_verifier: verifier }) })).json()) as { id_token: string };
+  assert.equal(alg(pqTok.id_token), "ML-DSA-44");
+  assert.ok(await verifyMlDsaJwt(pqTok.id_token), "the ML-DSA-44 ID token verifies with the published key");
+
+  const badReg = await fetch(`https://${DOMAIN}/oauth/register-client`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ redirect_uris: ["https://rp.example/cb"], id_token_signed_response_alg: "RS256" }) });
+  assert.equal(badReg.status, 400, "an unsupported ID token algorithm is refused");
 });

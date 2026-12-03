@@ -20,7 +20,7 @@
 // trust this function's return value.
 import type { Env } from "./env.js";
 import { getOidcClient, type OidcClientRow } from "./db.js";
-import { hashSecret } from "./secretBox.js";
+import { constantTimeEqual, hashSecret } from "./secretBox.js";
 
 export async function authenticateOidcClient(request: Request, env: Env): Promise<OidcClientRow | null> {
   const auth = request.headers.get("authorization") ?? "";
@@ -38,6 +38,6 @@ export async function authenticateOidcClient(request: Request, env: Env): Promis
   const client = await getOidcClient(env, clientId);
   if (!client) return null;
   if (!client.trusted) return null;
-  if ((await hashSecret(clientSecret)) !== client.client_secret_hash) return null;
+  if (!constantTimeEqual(await hashSecret(clientSecret), client.client_secret_hash)) return null;
   return client;
 }

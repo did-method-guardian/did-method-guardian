@@ -86,10 +86,11 @@ test("H3: an out-of-range membership integer (REQ-6-13: must be 1-32) fails oper
 
 test("H2: an attestation with a did:key verificationMethod (the pre-fix shape) fails the schema -- only did:guardian:...?versionId=...#key-n is valid (REQ-7-9)", () => {
   const validate = makeValidator();
+  const key = "ukCQ" + "A".repeat(1749); // matches the schema's key pattern, so only the attestation shape can fail
   const createWithWrongAttestationShape = {
     type: "create",
     did: "did:guardian:example.com:alice",
-    keys: ["zDnaeTHiJyzumHnEbZ7Yj85qyU6RLPzD32FBXLw9BvoSUNCha"],
+    keys: [key],
     guardians: [],
     successor: null,
     policy: {},
@@ -99,10 +100,10 @@ test("H2: an attestation with a did:key verificationMethod (the pre-fix shape) f
     proof: [],
     attestation: {
       type: "DataIntegrityProof",
-      cryptosuite: "ecdsa-jcs-2019",
+      cryptosuite: "mldsa44-jcs-2024",
       proofPurpose: "capabilityInvocation",
-      verificationMethod: "did:key:zDnaeTHiJyzumHnEbZ7Yj85qyU6RLPzD32FBXLw9BvoSUNCha#zDnaeTHiJyzumHnEbZ7Yj85qyU6RLPzD32FBXLw9BvoSUNCha",
-      proofValue: "z3tCPUTMxXiKSzuHz7Yk6R58krmnJBNBkEVQwgvKRDRYyTmyJP9c7tb4ifrdWQhoyttxBzQsisHr75CBsd5MPQGXB",
+      verificationMethod: `did:key:${key}#${key}`,
+      proofValue: "u" + "A".repeat(3227),
     },
   };
   assert.equal(validate(createWithWrongAttestationShape), false, "a did:key attestation verificationMethod must fail -- REQ-7-9 requires the did:guardian:...?versionId=...#key-n form");

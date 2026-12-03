@@ -1,47 +1,38 @@
-"""Runner (r7): vectors-final, single-change check, DID documents, resolver/registrar checks, W3C vectors."""
+"""Runner (v1.0.0): vectors-final, single-change check, DID documents, resolver/registrar checks, W3C mldsa44-jcs-2024 vector."""
 import copy, glob, hashlib, json, os, sys
 from collections import Counter
-from verifier import (IMPLEMENTED, verify, registrar_accept, resolve, resolve_version, Resolver, jcs, b58dec, verify_jcs, hash_data,
-                      decode_key, encode_key, op_hash, anchor_of)
-from cryptography.hazmat.primitives.asymmetric import ec
+from verifier import (IMPLEMENTED, verify, registrar_accept, resolve, resolve_version, Resolver, jcs, verify_jcs, hash_data,
+                      decode_key, b64u_dec, op_hash, anchor_of, Invalid)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 VDIR = os.path.join(HERE, "vectors-final")
-
-W3C_UNSIGNED = {
-    "@context": ["https://www.w3.org/ns/credentials/v2", "https://www.w3.org/ns/credentials/examples/v2"],
-    "id": "urn:uuid:58172aac-d8ba-11ed-83dd-0b3aef56cc33", "type": ["VerifiableCredential", "AlumniCredential"],
-    "name": "Alumni Credential", "description": "A minimum viable example of an Alumni Credential.",
-    "issuer": "https://vc.example/issuers/5678", "validFrom": "2023-01-01T00:00:00Z",
-    "credentialSubject": {"id": "did:example:abcdefgh", "alumniOf": "The School of Examples"}}
-W3C_PUB = "zDnaepBuvsQ8cpsWrVKw8fbpGpvPeNSjVPTWoq6cRqaYzBKVP"
-W3C_SEC = "z42twTcNeSYcnqg1FLuSFs2bsGH3ZqbRHFmvS9XMsYhjxvHN"
-W3C_PROOF = {"type": "DataIntegrityProof", "cryptosuite": "ecdsa-jcs-2019", "created": "2023-02-24T23:36:38Z",
-             "verificationMethod": f"did:key:{W3C_PUB}#{W3C_PUB}", "proofPurpose": "assertionMethod",
-             "proofValue": "z5ptCet75SaEgzG4v4zJhbJtfNi74Wv7Fq15hhKouJQQjEPQvPZKaYxcMXAMLPQS2FXrkCWokNJkFVkwxNzZfD5oT"}
-W3C_CANON = '{"@context":["https://www.w3.org/ns/credentials/v2","https://www.w3.org/ns/credentials/examples/v2"],"credentialSubject":{"alumniOf":"The School of Examples","id":"did:example:abcdefgh"},"description":"A minimum viable example of an Alumni Credential.","id":"urn:uuid:58172aac-d8ba-11ed-83dd-0b3aef56cc33","issuer":"https://vc.example/issuers/5678","name":"Alumni Credential","type":["VerifiableCredential","AlumniCredential"],"validFrom":"2023-01-01T00:00:00Z"}'
-W3C_COMBINED = "fe5799489119c7fe3c528715e72bd39d2ec6b4ab345978df32e9a9312648ec2559b7cb6251b8991add1ce0bc83107e3db9dbbab5bd2c28f687db1a03abc92f19"
-W3C_SIGHEX = "f15c3b599eb9b3cad05df9d8e8b39a70a86375833b53743c764ac0a88c4457d60707fd7d073e03d906130631d87803f80a9824dc9939632ba92d418181be9d16"
+W3C_FILE = os.path.join(HERE, "w3c-mldsa44-jcs-2024.json")     # W3C vc-di-quantum-resistant-1.0, Appendix A
 
 
 def w3c():
-    out = [("canonical document", jcs(W3C_UNSIGNED) == W3C_CANON),
-           ("doc hash", hashlib.sha256(W3C_CANON.encode()).hexdigest() == W3C_COMBINED[64:]),
-           ("combined hashData", hash_data(W3C_UNSIGNED, W3C_PROOF).hex() == W3C_COMBINED),
-           ("proofValue == sig hex", b58dec(W3C_PROOF["proofValue"][1:]).hex() == W3C_SIGHEX)]
-    try:
-        verify_jcs(decode_key(W3C_PUB), W3C_UNSIGNED, W3C_PROOF); ok = True
-    except Exception:
-        ok = False
-    out.append(("signature verifies", ok))
-    sec = b58dec(W3C_SEC[1:])
-    priv = ec.derive_private_key(int.from_bytes(sec[2:], "big"), ec.SECP256R1())
-    out.append(("secret key -> public Multikey", sec[:2] == b"\x86\x26" and encode_key(priv.public_key()) == W3C_PUB))
-    try:
-        verify_jcs(decode_key(W3C_PUB), W3C_UNSIGNED, dict(W3C_PROOF, proofPurpose="authentication")); ok = False
-    except Exception:
-        ok = True
-    out.append(("tampered proof config rejected", ok))
+    """The W3C mldsa44-jcs-2024 test vector, checked with this suite's own REQ-5-12 code."""
+    W = json.load(open(W3C_FILE))
+    doc = W["unsignedDocument (Example 1, A.1.1)"]
+    keys = W["keys (Example 4, A.1.3)"]
+    signed = copy.deepcopy(W["signedCredential (Example 22, A.5.2)"])
+    proof = signed.pop("proof")
+    pub = keys["publicKeyMultibase"]
+    out = [("Example 22 minus proof == Example 1", signed == doc),
+           ("canonical document == Example 19", jcs(doc) == W["documentCanonical (Example 19)"]),
+           ("canonical proof config == Example 12", jcs(dict({k: v for k, v in proof.items() if k != "proofValue"}, **{"@context": doc["@context"]}))
+            == W["proofConfigurationCanonical (Example 12)"]),
+           ("hashData == Example 20", hash_data(doc, proof).hex() == W["hashDataHex (Example 20, mldsa44-jcs-2024)"]),
+           ("publicKeyMultibase == 0x90 0x24 + publicKeyHex", b64u_dec(pub[1:]) == b"\x90\x24" + bytes.fromhex(keys["publicKeyHex"])),
+           ("verificationMethod is did:key:<publicKeyMultibase>", proof["verificationMethod"].split("#")[0] == "did:key:" + pub),
+           ("proofValue decodes to 2420 bytes", len(b64u_dec(proof["proofValue"][1:])) == 2420)]
+    def verifies(d, p):
+        try:
+            verify_jcs(decode_key(pub), d, p); return True
+        except Invalid:
+            return False
+    out.append(("Example 22 signature verifies (ML-DSA.Verify, empty context)", verifies(doc, proof)))
+    out.append(("tampered proof config rejected", not verifies(doc, dict(proof, proofPurpose="authentication"))))
+    out.append(("tampered document rejected", not verifies(dict(doc, name="x"), proof)))
     return out
 
 
@@ -147,7 +138,7 @@ def main():
     print(f"  (a NON-conforming implementer that applies non-critical extensions would split on: {nonconf})")
     fx = extra_checks(V)
     print(f"\nextra checks (REQ-9-5, 10-7, 10-8, 10-9, 10-12, 11-3, 11-4): {'all pass' if not fx else 'FAILED: ' + ', '.join(fx)}")
-    print("\nW3C ecdsa-jcs-2019 P-256 test vectors:")
+    print("\nW3C mldsa44-jcs-2024 test vector (vc-di-quantum-resistant-1.0, Appendix A):")
     for n, ok in w3c():
         print(f"  {'PASS' if ok else 'FAIL'} {n}")
 

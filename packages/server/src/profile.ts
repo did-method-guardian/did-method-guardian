@@ -41,7 +41,7 @@ import { didForSegment, submitOperation } from "./registrar.js";
 import { makeResolveLog } from "./logResolver.js";
 import { signAs, type AuthenticatedRequest } from "./signing.js";
 import { RegistrarError } from "./registrarError.js";
-import { encryptSecret, hashPassword, randomSecret } from "./secretBox.js";
+import { encryptSecret, hashPassword, heldKeyContext, randomSecret } from "./secretBox.js";
 import { proposeOperation, contributeProof, cancelPendingOperation, getPendingOperationStatus } from "./pendingProofs.js";
 import type { Env } from "./env.js";
 
@@ -90,7 +90,7 @@ export async function registerIdentity(env: Env, name: string, options: { public
     await insertHeldKey(env, {
       did,
       public_key: publicKey,
-      private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY),
+      private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY, heldKeyContext(did, publicKey)),
       login_secret_hash: loginSecretHash,
       created_at: now,
     });
@@ -228,7 +228,7 @@ export async function registerManagedIdentity(
   await insertHeldKey(env, {
     did,
     public_key: publicKey,
-    private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY),
+    private_key_enc: await encryptSecret(keypair.privateKey, env.KEY_ENCRYPTION_KEY, heldKeyContext(did, publicKey)),
     login_secret_hash: loginSecretHash,
     created_at: now,
   });
@@ -296,7 +296,7 @@ export async function rotateHeldKey(env: Env, auth: AuthenticatedRequest, did: D
   // login_secret in the same step; returning it here is what lets the
   // caller actually show it, rather than discarding it as before.
   const result = await submitOperation(env, did, op);
-  await replaceHeldKey(env, did, newKeypair.publicKey, await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY));
+  await replaceHeldKey(env, did, newKeypair.publicKey, await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY, heldKeyContext(did, newKeypair.publicKey)));
   return { loginSecret: result.newLoginSecret };
 }
 
@@ -352,7 +352,7 @@ export async function recoverHeldWard(env: Env, auth: AuthenticatedRequest, ward
   const proofs = [newKeyProof];
   if (await getHeldKey(env, guardianDid)) proofs.push(await signAs(env, auth, guardianDid, base));
 
-  const privateKeyEnc = await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY);
+  const privateKeyEnc = await encryptSecret(newKeypair.privateKey, env.KEY_ENCRYPTION_KEY, heldKeyContext(wardDid, newKeypair.publicKey));
   const outcome = await proposeOperation(env, wardDid, base, proofs);
 
   if (outcome.status === "finalized") {
