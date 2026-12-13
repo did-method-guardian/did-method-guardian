@@ -33,8 +33,17 @@
   },
   "homepage": "https://guardianspec.org/docs/how-to/",
   "bugs": "https://github.com/did-method-guardian/did-method-guardian/issues",
-  "keywords": ["did", "decentralized-identity", "ssi", "guardianship", "cli"],
+  "keywords": [
+    "did",
+    "decentralized-identity",
+    "ssi",
+    "guardianship",
+    "cli"
+  ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

@@ -3,7 +3,7 @@
 # on @did-guardian/lib being published to npm.
 #
 #   docker build -f packages/uni-resolver-driver/Dockerfile -t driver-did-guardian .
-FROM node:20-slim AS build
+FROM node:24-slim AS build
 WORKDIR /repo
 COPY package.json package-lock.json ./
 COPY packages/lib packages/lib
@@ -12,7 +12,7 @@ RUN npm ci --workspace=packages/lib --workspace=packages/uni-resolver-driver
 RUN npm run build --workspace=packages/lib
 RUN npm run build --workspace=packages/uni-resolver-driver
 
-FROM node:20-slim
+FROM node:24-slim
 WORKDIR /app
 COPY --from=build /repo/node_modules ./node_modules
 # node_modules/@did-guardian/lib is a workspace symlink to ../../packages/lib, so lib goes there.

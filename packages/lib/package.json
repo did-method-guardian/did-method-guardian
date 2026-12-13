@@ -38,9 +38,12 @@
     "did-method"
   ],
   "engines": {
-    "node": ">=18"
+    "node": ">=20.19"
   },
   "dependencies": {
     "@noble/post-quantum": "0.7.1"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

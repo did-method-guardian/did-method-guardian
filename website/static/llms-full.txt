@@ -134,7 +134,7 @@ Names are scoped to the registrar that issued them. The same name can exist, as 
 
 Canonical URL: https://guardianspec.org/docs/did-guardian-spec-v1.0.0/
 
-Status: Stable, 2026-12-03.
+Status: Stable, 2026-12-12.
 
 ## 1. Overview
 
@@ -1154,7 +1154,7 @@ This page assumes you know what a ward and a guardian are. If you don't, read th
 
 ## What you need
 
-- Node.js 18 or later, and npm.
+- Node.js 20.19 or later, and npm.
 - The [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) command-line tool.
 
 Install it:
@@ -1291,7 +1291,7 @@ Keys are either self-held or held by the registrar. The CLI works with both. Wit
 
 ## What you need
 
-- Node.js 18 or later.
+- Node.js 20.19 or later.
 - The `did-guardian` CLI, built from source:
 
 ```text {linenos=false}

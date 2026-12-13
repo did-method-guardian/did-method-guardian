@@ -7,7 +7,7 @@ status: Stable
 date: '2026-10-24'
 editors:
   - Troy Howard
-updated_at: '2026-12-03'
+updated_at: '2026-12-12'
 ---
 <script type="application/ld+json">
 {
@@ -22,7 +22,7 @@ updated_at: '2026-12-03'
 
 # The did:guardian Method, v1.0.0
 
-Status: Stable, 2026-12-03.
+Status: Stable, 2026-12-12.
 
 ## 1. Overview
 

@@ -20,7 +20,7 @@ This page assumes you know what a ward and a guardian are. If you don't, read th
 
 ## What you need
 
-- Node.js 18 or later, and npm.
+- Node.js 20.19 or later, and npm.
 - The [`@did-guardian/cli`](https://github.com/did-method-guardian/did-method-guardian/tree/main/packages/cli) command-line tool.
 
 Install it:

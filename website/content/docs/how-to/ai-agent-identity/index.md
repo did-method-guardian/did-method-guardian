@@ -26,7 +26,7 @@ Keys are either self-held or held by the registrar. The CLI works with both. Wit
 
 ## What you need
 
-- Node.js 18 or later.
+- Node.js 20.19 or later.
 - The `did-guardian` CLI, built from source:
 
 ```text {linenos=false}
