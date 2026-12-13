@@ -34,6 +34,15 @@ Every proof on an operation verifies from the log that contains it. When an oper
 
 did:guardian combines the hosting model of [did:web](https://w3c-ccg.github.io/did-method-web/), the signed log of [did:plc](https://github.com/did-method-plc/did-method-plc), and guardianship.
 
+The DID operations of [DID Core](https://www.w3.org/TR/did-1.0/#method-operations) map to this method as follows.
+
+| DID operation | did:guardian |
+|---|---|
+| Create | A `create` operation ([Section 7.3](#73-create)), which the domain's registrar attests and accepts ([Section 10.2](#102-accepting-operations)). |
+| Read | Fetch the log from the domain's registrar ([Section 10.1](#101-resources)) and resolve it ([Section 11](#11-resolution)). |
+| Update | An `update`, `addGuardian`, `updateGuardian`, `removeGuardian`, `setPolicy`, `acceptWard` or `releaseWard` operation ([Sections 7.4 to 7.9](#74-update)), appended to the log. |
+| Deactivate | A `deactivate` operation ([Section 7.10](#710-deactivate)). The registrar continues to serve the log ([REQ-10-11](#req-10-11)). |
+
 ## 2. Conformance
 
 > The key words *MUST*, *MUST NOT*, *SHOULD* and *MAY* are to be interpreted as described in [BCP 14](https://www.rfc-editor.org/info/bcp14) ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when they appear in all capitals.
@@ -568,7 +577,13 @@ This section is non-normative.
 
 This section is non-normative.
 
-Logs are public and permanent. Every key, guardian relationship, ward, policy, service and alias that an identity has ever had is visible to anyone. A guardian's `wards` lists every identity it guards. Do not put personal data in names, services or `alsoKnownAs`.
+Logs are public and permanent. Every key, guardian relationship, ward, policy, service and alias that an identity has ever had is visible to anyone, and a registrar cannot remove any of it ([REQ-10-11](#req-10-11)). Do not put personal data in names, services or `alsoKnownAs`.
+
+Guardian relationships are public. A guardian's `wards` lists every identity it guards, and an identity's `guardians` lists its guardians, so anyone can learn who relies on whom for recovery. The log keeps the relationship after a guardian is removed. An identity that must not be linked to a person should not name that person's identity as a guardian.
+
+A DID is a correlation handle. Every party that sees the same DID can link the interactions in which it appears. Use separate identities for contexts that should not be linked.
+
+Resolution reveals interest. A resolver fetches the log of an identity, and the logs of its guardians, from their registrars, so each of those registrars can learn which identities a client resolves. A resolver can reduce this by caching logs it has verified, or by resolving through an intermediary.
 
 ## Appendix A. Examples
 
@@ -642,3 +657,4 @@ A sole guardian is removed with `evidence` and one current key, or by the succes
 ## Changelog
 
 - **v1.0.0 (2026-11-24):** first stable release. It replaces every earlier draft; earlier drafts are in the repository history.
+- **2026-12-12, editorial:** added the table of DID operations to Section 1 and expanded Section 13. No requirement changed.
