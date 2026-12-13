@@ -10,7 +10,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { createProof, generateKeypair, operationHash } from "@did-guardian/lib";
+import { anchorOf, createProof, generateKeypair, operationHash } from "@did-guardian/lib";
 import type { Operation } from "@did-guardian/lib";
 
 const PORT = 18799 + Math.floor(Math.random() * 1000);
@@ -908,4 +908,61 @@ test("item 2 (held-identity signing from the CLI): propose --held and sign-as-se
 
   const docAfter = (await (await fetch(`${BASE}/.well-known/guardian/${wardName}`)).json()) as { verificationMethod?: unknown[] };
   assert.equal(docAfter.verificationMethod, undefined, "a deactivated identity resolves to a bare document with no verificationMethod");
+});
+
+test("a create naming a registrar-held guardian collects through /propose and finalizes when that guardian signs", async () => {
+  const guardianName = uniqueName("pcreateg");
+  const wardName = uniqueName("pcreatew");
+  const guardian = await registerHeld(guardianName);
+  const guardianCookie = await loginAs(guardianName, guardian.loginSecret);
+  const domain = guardian.did.split(":")[2];
+  const wardDid = `did:guardian:${domain}:${wardName}`;
+  const wardKey = await generateKeypair();
+  const base = { type: "create", did: wardDid, keys: [wardKey.publicKey], successor: null, policy: { recovery: "any" }, services: [], alsoKnownAs: [], prev: null };
+  const wardAnchor = await anchorOf(base as unknown as Operation);
+
+  // The guardian accepts the not-yet-created ward in its own log, signed with its held key.
+  let guardianLog = (await (await fetch(`${BASE}/.well-known/guardian/${guardianName}/log`)).json()) as Operation[];
+  const acceptResp = await fetch(`${BASE}/.well-known/guardian/${guardianName}/propose`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${guardianCookie}`, "content-type": "application/json" },
+    body: JSON.stringify({ operation: { type: "acceptWard", ward: { did: wardDid, anchor: wardAnchor }, prev: await operationHash(guardianLog[guardianLog.length - 1]) } }),
+  });
+  assert.equal(acceptResp.status, 201);
+  const accept = ((await acceptResp.json()) as { operation: Operation }).operation;
+  guardianLog = (await (await fetch(`${BASE}/.well-known/guardian/${guardianName}/log`)).json()) as Operation[];
+  const guardianState = (await (await fetch(`${BASE}/.well-known/guardian/${guardianName}`)).json()) as { verificationMethod: Array<{ publicKeyMultibase: string }> };
+  const entry = {
+    did: guardian.did,
+    anchor: await anchorOf(guardianLog[0]),
+    keys: guardianState.verificationMethod.map((vm) => vm.publicKeyMultibase),
+    consent: await operationHash(accept),
+  };
+
+  // The ward's own proof alone is not enough: the create also needs the guardian's.
+  const createOp = { ...base, guardians: [entry] };
+  const proof = await createProof(createOp as unknown as Omit<Operation, "proof">, wardKey.publicKey, wardKey.privateKey);
+  const proposeResp = await fetch(`${BASE}/.well-known/guardian/${wardName}/propose`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ operation: createOp, proof }),
+  });
+  assert.equal(proposeResp.status, 202);
+  const proposed = (await proposeResp.json()) as { status: string; id: string; reason?: string };
+  assert.equal(proposed.status, "collecting");
+  assert.doesNotMatch(proposed.reason ?? "", /attestation/, "the check must not fail for want of the attestation the registrar adds itself");
+
+  const status = (await (await fetch(`${BASE}/.well-known/guardian/pending/${proposed.id}`, { headers: { accept: "application/json" } })).json()) as { digest: string };
+  const signResp = await fetch(`${BASE}/.well-known/guardian/pending/${proposed.id}/sign-as-self`, {
+    method: "POST",
+    headers: { cookie: `gw_session=${guardianCookie}`, "content-type": "application/json" },
+    body: JSON.stringify({ digest: status.digest }),
+  });
+  assert.equal(signResp.status, 200);
+  assert.equal(((await signResp.json()) as { status: string }).status, "finalized");
+
+  const wardLog = (await (await fetch(`${BASE}/.well-known/guardian/${wardName}/log`)).json()) as Array<{ attestation?: unknown; guardians?: unknown[] }>;
+  assert.equal(wardLog.length, 1);
+  assert.ok(wardLog[0].attestation, "the accepted create carries the registrar's attestation");
+  assert.equal(wardLog[0].guardians?.length, 1);
 });

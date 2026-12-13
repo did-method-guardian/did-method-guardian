@@ -18,7 +18,7 @@ import {
   type PendingProofRow,
 } from "./db.js";
 import { makeResolveLog } from "./logResolver.js";
-import { submitOperation } from "./registrar.js";
+import { asSubmitted, submitOperation } from "./registrar.js";
 import { RegistrarError } from "./registrarError.js";
 import { hashPassword, randomSecret } from "./secretBox.js";
 import type { Env } from "./env.js";
@@ -72,7 +72,7 @@ export async function proposeOperation(
   const proofs = Array.isArray(proposerProof) ? proposerProof : [proposerProof];
   const candidate = { ...candidateWithoutProof, proof: sortProofs(proofs) } as Operation;
   const existingLog = await getLog(env, did);
-  const result = await checkAcceptance(did, existingLog, candidate, makeResolveLog(env));
+  const result = await checkAcceptance(did, existingLog, await asSubmitted(env, candidate), makeResolveLog(env));
   if (result.accepted) {
     const submitted = await submitOperation(env, did, candidate);
     return { status: "finalized", operation: submitted.operation, ...(submitted.newLoginSecret ? { login_secret: submitted.newLoginSecret } : {}) };
@@ -107,7 +107,7 @@ export async function contributeProof(env: Env, id: string, proof: DataIntegrity
   const candidate = candidateFrom(updated, proofs);
 
   const existingLog = await getLog(env, row.did);
-  const result = await checkAcceptance(row.did, existingLog, candidate, makeResolveLog(env));
+  const result = await checkAcceptance(row.did, existingLog, await asSubmitted(env, candidate), makeResolveLog(env));
   if (result.accepted) {
     const submitted = await submitOperation(env, row.did, candidate);
     await deletePendingProof(env, id);

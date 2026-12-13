@@ -157,6 +157,22 @@ export interface SubmitOperationResult {
 }
 
 /**
+ * The candidate as submitOperation would check it. A create gets its
+ * attestation there (REQ-10-9) before REQ-10-5 applies, so a check made
+ * elsewhere, such as whether a multi-signer proposal has enough proofs,
+ * must check a create with a provisional attestation added, or it can
+ * never pass. The provisional attestation is discarded; submitOperation
+ * signs its own.
+ */
+export async function asSubmitted(env: Env, candidate: Operation): Promise<Operation> {
+  if (candidate.type !== "create") return candidate;
+  const parsed = parseGuardianDid(candidate.did);
+  if (!parsed || parsed.name === null || parsed.domain !== env.REGISTRAR_DOMAIN) return candidate;
+  await ensureRootIdentity(env);
+  return { ...candidate, attestation: await signAttestation(env, candidate) };
+}
+
+/**
  * REQ-10-1: `POST .../<segment>/operations`, the one acceptance path.
  * `candidate` must already carry every proof it needs -- a route that
  * needs this registrar to sign with a held key does so itself (signAs/

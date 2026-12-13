@@ -16,18 +16,13 @@ test("resolveDriver: resolves the live guardianspec.org root identity", async ()
   assert.equal((body.didDocument as { id: string }).id, "did:guardian:guardianspec.org");
 });
 
-test("resolveDriver: resolves a freshly-registered test identity on guardianspec.org", async () => {
-  const name = `uniresolvertest${Date.now().toString(36)}`;
-  const registered = await fetch("https://guardianspec.org/register", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
-  assert.equal(registered.status, 201);
-  const { did } = (await registered.json()) as { did: string };
-
+test("resolveDriver: resolves a live named identity with guardians on guardianspec.org", async () => {
+  // A permanent example identity: its guardians are troy and the root
+  // identity, so resolving it also checks both guardian logs.
+  const did = "did:guardian:guardianspec.org:alice";
   const { status, body } = await resolveDid(did);
   assert.equal(status, 200);
+  assert.equal(body.didResolutionMetadata.error, undefined);
   assert.equal((body.didDocument as { id: string }).id, did);
 });
 

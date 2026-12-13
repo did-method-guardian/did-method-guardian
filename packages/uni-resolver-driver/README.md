@@ -37,7 +37,9 @@ or manual dispatch, and pushes the result to
 
 ## Testing
 
-`npm test` resolves the live `did:guardian:guardianspec.org` root identity
-and a freshly-registered test identity against the real registrar, and
-checks that a log tampered with after signing is refused rather than
-relayed -- see `tests/resolveDriver.test.ts`.
+`npm test` resolves two live identities on guardianspec.org: the root
+identity `did:guardian:guardianspec.org`, and the example identity
+`did:guardian:guardianspec.org:alice`, whose guardians are checked too. It
+also checks that a log tampered with after signing is refused rather than
+relayed. See `tests/resolveDriver.test.ts`. The tests never register
+anything on the live registrar.
