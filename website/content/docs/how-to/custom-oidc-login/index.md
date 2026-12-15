@@ -137,6 +137,7 @@ The token response contains an `id_token`, an `access_token`, and a `refresh_tok
 - **`code_challenge is required`.** Turn on PKCE with `S256` in the relying party.
 - **`redirect_uri not registered for this client`.** Register the exact callback URL.
 - **No `email` claim.** Request the `email` scope, and set up and verify email forwarding for the identity on the account dashboard.
+- **Sign-in and consent both succeed, but the relying party then shows its own generic "authentication failed" or "couldn't retrieve your details" error, naming nothing specific.** Many relying parties use `email` to map or create the account, and fail with a message like this, instead of naming the missing claim, when it's absent. Check this before anything else: request the `email` scope, and set up and verify email forwarding for the identity on the account dashboard.
 - **The relying party expects an email as the subject.** `sub` is always the DID. Map users by `email`, or invite the identity by hand in the relying party.
 - **Signed in as the wrong identity.** Sign out at `/account`, or have the relying party send `login_hint`. The registrar shows the login form when the hint doesn't match the current session.
 - **The library rejects the ID token's algorithm.** Your library cannot verify the registered algorithm. Register a new client with `"id_token_signed_response_alg": "ES256"`, if the registrar offers it, or use a library that supports ML-DSA-44.
