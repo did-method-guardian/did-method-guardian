@@ -54,6 +54,7 @@ Each of these is produced by a script from some other source of truth. Hand-edit
 | `website/static/requirements.json` | `website/scripts/gen-requirements.py` | The spec's own `<a id="req-...">` anchors, plus test file names |
 | `packages/lib/schemas/**` | `website/scripts/sync-schemas.py` | `website/static/schemas/**` -- hand-written there first (matching `types.ts`), then synced into `packages/lib/schemas` directly (byte-identical; see that script's own header comment for why the direction runs this way, not the other) |
 | `website/static/docs/**/*.md`, and `website/src/index.ts`'s `MARKDOWN_TWIN_PATHS` (between its own marker comments) | `website/scripts/sync-md-twins.py` | `website/content/docs/**/index.md` |
+| `website/static/llms.txt` | `website/scripts/gen-llms.py` | the `title` and `description` front matter of `website/content/docs/**/index.md` |
 | `website/static/llms-full.txt` | `website/scripts/gen-llms-full.py` | `website/content/docs/**/index.md` |
 | `website/static/sitemap.xml` | `website/scripts/gen-sitemap.py` | `website/content/docs/**/index.md` |
 
@@ -64,6 +65,7 @@ cd website
 python3 scripts/sync-md-twins.py
 python3 scripts/gen-requirements.py
 python3 scripts/sync-schemas.py
+python3 scripts/gen-llms.py
 python3 scripts/gen-llms-full.py
 python3 scripts/gen-sitemap.py
 hyperctl build complete -c site.yaml

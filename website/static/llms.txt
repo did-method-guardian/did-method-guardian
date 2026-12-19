@@ -2,30 +2,31 @@
 
 > A distributed identity built around guardianship: a group of other identities with the power to recover, deactivate, or act on behalf of an identity, under rules its owner sets in advance.
 
-did:guardian merges did:plc's operation log and key-rotation model with did:web's domain-scoped resolution, adding group guardianship as a first-class part of the method itself. A guardian is itself an identity, controlled by whoever or whatever the person naming it chooses -- a human, a committee, an organization, another identity entirely. A configurable group of them can recover or deactivate a ward; a conformant registrar can also let them act on its behalf for specific things, a registrar-profile capability built on the method, not a core operation of it. This covers both recovery (restoring access after a lost key) and standing authorization (the same role a legal guardian plays for a dependent who can't make a decision alone, or a human overseer plays for an AI agent that shouldn't have full authority on its own).
-
 ## Docs
 
-- [Guide](https://guardianspec.org/docs/): plain-language introduction -- what did:guardian is, why it exists, how guardianship works, use cases, and an orientation to the rest of the project.
-- [Formal specification](https://guardianspec.org/docs/did-guardian-spec-v0.2.0/): the normative, complete definition of the method -- identifier syntax, the operation log, every operation and signature rule (each with a stable REQ-<section>-<n> id), security and privacy considerations.
-- [Registrar API](https://guardianspec.org/docs/registrar/): the reference registrar implementation's own HTTP surface -- the three method-required endpoints plus every convenience endpoint (standard OIDC provider, admin console, Managed Identity API) this specific implementation adds.
-- [Prior art and comparisons](https://guardianspec.org/docs/prior-art/): how did:guardian relates to did:webvh, did:plc, KERI's delegated AIDs, the Sovrin Guardianship Task Force's work, and ERC-4337 social recovery -- and when one of those fits better.
+- [Guide](https://guardianspec.org/docs/): A plain-language introduction to did:guardian, and the place to start.
+- [DID Guardian Method Specification, v1.0.0](https://guardianspec.org/docs/did-guardian-spec-v1.0.0/): The did:guardian DID method: identifier syntax, DID document shape, the operation log, and every operation's exact signature requirements.
+- [did:guardian Registrar API, v1 (the reference registrar)](https://guardianspec.org/docs/registrar/): This reference registrar implementation's HTTP surface -- the three method-required endpoints plus every convenience endpoint and signature-collection mechanism this specific implementation adds on top.
+- [Post-quantum security](https://guardianspec.org/docs/post-quantum/): Which algorithms did:guardian v1.0 and the reference registrar use, why every signature is ML-DSA-44, how to check it yourself, and the limits that remain.
+- [Prior art and comparisons](https://guardianspec.org/docs/prior-art/): How did:guardian relates to did:webvh, did:plc, KERI's delegated AIDs, the Sovrin Guardianship Task Force's work, and ERC-4337 social recovery -- and when one of those fits better.
 
 ## How-to guides
 
-- [Get started](https://guardianspec.org/docs/how-to/): a CLI quickstart -- create an identity, resolve it, add a guardian.
-- [Self-host a registrar](https://guardianspec.org/docs/how-to/self-host/): deploy packages/server, the reference registrar, on your own domain.
-- [Sign in via custom OIDC](https://guardianspec.org/docs/how-to/custom-oidc-login/): register an OAuth client and use a Guardian ID to sign in anywhere that accepts a custom OIDC identity provider.
-- [Recover after a lost key](https://guardianspec.org/docs/how-to/recover-lost-key/): a guardian-initiated rotation replaces a ward's lost key.
-- [Give an AI agent an identity a human can revoke](https://guardianspec.org/docs/how-to/ai-agent-identity/): register an identity for an agent, make a human its guardian, and let that human authorize, recover, or shut it down.
+- [Get Started](https://guardianspec.org/docs/how-to/): Install the did:guardian CLI, register an identity, resolve it, add a guardian, and optionally take custody of the key yourself.
+- [Give an AI agent an identity a human can revoke](https://guardianspec.org/docs/how-to/ai-agent-identity/): Create a did:guardian identity for an AI agent, name a human as its guardian, and let that human recover or deactivate it.
+- [Sign in via custom OIDC](https://guardianspec.org/docs/how-to/custom-oidc-login/): Register an OAuth client with a registrar's OpenID Connect provider, configure a relying party with PKCE, and sign in with a did:guardian identity.
+- [Recover after a lost key](https://guardianspec.org/docs/how-to/recover-lost-key/): Guardians replace a ward's lost key with an update approved under policy.recovery. The lost key is not needed.
+- [Self-host a registrar](https://guardianspec.org/docs/how-to/self-host/): Deploy the reference registrar, packages/server, on your own domain with Cloudflare Workers: build, create and migrate a D1 database, set your domain and encryption key, route the Worker, and deploy.
 
 ## Code
 
-- [GitHub repository](https://github.com/did-method-guardian/did-method-guardian): reference library (packages/lib), reference registrar (packages/server), interoperability test fixtures (interop_tests), and this site's own source. Dual-licensed MIT/Apache-2.0.
+- [GitHub repository](https://github.com/did-method-guardian/did-method-guardian): the reference library (packages/lib), the reference registrar (packages/server), the CLI (packages/cli), the Universal Resolver driver (packages/uni-resolver-driver), the conformance fixtures (interop_tests) and this site's source. Dual-licensed MIT/Apache-2.0.
+- [@did-guardian/lib](https://www.npmjs.com/package/@did-guardian/lib) and [@did-guardian/cli](https://www.npmjs.com/package/@did-guardian/cli) on npm.
 
-## Try it
+## Machine-readable
 
-- [guardianspec.org](https://guardianspec.org) is a live instance of the reference registrar -- create an identity there to see the method work end to end, including signing in to a third-party app via standard OIDC.
+- [requirements.json](https://guardianspec.org/requirements.json): every normative requirement of the specification, by its stable REQ id.
+- Every page is also served as Markdown: append `index.md` to its URL, or send `Accept: text/markdown`.
 
 ## Full text
 
