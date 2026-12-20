@@ -34,17 +34,54 @@ function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 }
 
-/** A minimal, honest AgentCard -- only fields this registrar actually has real data for. No skills/capabilities: those are application-level facts about what a ward's own operator does with it, never something the method or this registrar knows. */
+// The did:guardian method version this registrar implements (matches the
+// spec URL's own v1.0.0) -- A2A's AgentCard.version is documented as "the
+// version of the agent," and the real agent operating under this DID is an
+// external system this registrar knows nothing about, so the most honest
+// substitute is the one version we actually know: the protocol this card's
+// own identity facts conform to.
+const DID_GUARDIAN_SPEC_VERSION = "1.0.0";
+
+/**
+ * A minimal, honest AgentCard, updated to the current A2A AgentCard proto
+ * shape (a2aproject/A2A v1.0.1) -- `securitySchemes` values are a
+ * discriminated union keyed by scheme type, not a flat `{type, ...}` object,
+ * and `security` is now `securityRequirements`, an array of
+ * `{schemes: {<name>: {list: [...scopes]}}}`.
+ *
+ * `capabilities`/`skills`/`defaultInputModes`/`defaultOutputModes` are
+ * REQUIRED by the proto, but this registrar has no real data for any of
+ * them -- they're application-level facts about what a ward's own operator
+ * actually does with their agent, never something the method or this
+ * registrar knows. Filled with the most conservative, honest values rather
+ * than fabricated ones: no special capabilities claimed, no skills known,
+ * and the one input/output mode every agent can be assumed to handle.
+ *
+ * `supportedInterfaces` is also REQUIRED -- deliberately omitted. It names
+ * the URL where an A2A JSON-RPC/gRPC/HTTP+JSON transport actually answers
+ * message/send-style calls, and this registrar doesn't operate one: it's an
+ * identity and discovery provider for whatever external agent uses this
+ * DID, not the agent runtime itself. Inventing a URL here would claim a
+ * capability nothing actually serves. (The spec's own canonical minimal
+ * AgentCard example omits this and several other REQUIRED fields too, so a
+ * strict validator rejecting an identity-only card isn't settled behavior
+ * either way.)
+ */
 function buildAgentCard(did: string, name: string, env: Env): unknown {
   const base = `https://${env.REGISTRAR_DOMAIN}`;
   return {
     id: did,
     name,
     description: `A did:guardian identity at ${env.REGISTRAR_DOMAIN} -- recoverable, revocable, and transferable via configurable group guardianship, never by impersonation.`,
+    version: DID_GUARDIAN_SPEC_VERSION,
+    capabilities: { streaming: false, pushNotifications: false },
+    defaultInputModes: ["text/plain"],
+    defaultOutputModes: ["text/plain"],
+    skills: [],
     securitySchemes: {
-      oidc: { type: "openIdConnect", openIdConnectUrl: `${base}/.well-known/openid-configuration` },
+      oidc: { openIdConnectSecurityScheme: { openIdConnectUrl: `${base}/.well-known/openid-configuration` } },
     },
-    security: [{ oidc: [] }],
+    securityRequirements: [{ schemes: { oidc: { list: [] } } }],
   };
 }
 
