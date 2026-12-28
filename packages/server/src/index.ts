@@ -14,7 +14,7 @@ import { authenticateOidcClient } from "./clientAuth.js";
 import { renderPendingOpPage, signAsSelf, withdrawAsSelf, handleDirectLogin, handleLogout, matchesOwnLog } from "./votingPage.js";
 import { handleRelaySignPage, handleRelaySignSubmit } from "./relaySign.js";
 import { handleRegisterPage, handleRegisterForm } from "./registerPage.js";
-import { handleAdminPage, handleAdminCreateAccountPage, handleAdminCreateAccountForm, handleAdminAppsPage, handleAdminAppsNewPage, handleAdminAppsNewForm, handleAdminAppsDelete } from "./adminPage.js";
+import { handleAdminPage, handleAdminCreateAccountPage, handleAdminCreateAccountForm, handleAdminAppsPage, handleAdminAppsNewPage, handleAdminAppsNewForm, handleAdminAppsDelete, handleAdminGrantForm, handleAdminRevoke } from "./adminPage.js";
 import { handleAgentCard, handleWebfinger } from "./agentCard.js";
 import { checkRateLimit, clientIp } from "./rateLimit.js";
 import {
@@ -422,8 +422,9 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
     return handleAccountRevokeConsent(request, env);
   }
 
-  // Admin console (adminPage.ts) -- root-identity-only, available
-  // regardless of REGISTRATION_MODE (see that gating below).
+  // Admin console (adminPage.ts) -- root, or an account root has delegated
+  // admin access to, available regardless of REGISTRATION_MODE (see that
+  // gating below). Granting/revoking that access stays root-only.
   if (path === "/admin" && request.method === "GET") {
     return handleAdminPage(request, env);
   }
@@ -445,6 +446,13 @@ async function route(request: Request, env: Env, url: URL, path: string): Promis
   const adminAppDeleteMatch = path.match(/^\/admin\/apps\/([^/]+)\/delete$/);
   if (adminAppDeleteMatch && request.method === "POST") {
     return handleAdminAppsDelete(request, env, decodeURIComponent(adminAppDeleteMatch[1]));
+  }
+  if (path === "/admin/admins/grant" && request.method === "POST") {
+    return handleAdminGrantForm(request, env);
+  }
+  const adminRevokeMatch = path.match(/^\/admin\/admins\/([^/]+)\/revoke$/);
+  if (adminRevokeMatch && request.method === "POST") {
+    return handleAdminRevoke(request, env, decodeURIComponent(adminRevokeMatch[1]));
   }
 
   if (path === "/verify-email" && request.method === "GET") {

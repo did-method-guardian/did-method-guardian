@@ -76,6 +76,38 @@ export async function listNames(env: Env, domain: string): Promise<NameRow[]> {
   return result.results;
 }
 
+export interface AdminRow {
+  did: string;
+  granted_by: string;
+  created_at: string;
+}
+
+/** Delegated admin console access -- root always has it regardless of this table; this only widens who else does. */
+export async function isAdmin(env: Env, did: string): Promise<boolean> {
+  const row = await env.DB.prepare("SELECT 1 FROM admins WHERE did = ?").bind(did).first();
+  return row !== null;
+}
+
+export async function listAdmins(env: Env): Promise<AdminRow[]> {
+  const result = await env.DB.prepare("SELECT * FROM admins ORDER BY created_at DESC").all<AdminRow>();
+  return result.results;
+}
+
+/** Returns false if `did` is already an admin -- the caller's own race-free check, same pattern as insertNameEntry. */
+export async function grantAdmin(env: Env, did: string, grantedBy: string, createdAt: string): Promise<boolean> {
+  try {
+    await env.DB.prepare("INSERT INTO admins (did, granted_by, created_at) VALUES (?, ?, ?)").bind(did, grantedBy, createdAt).run();
+    return true;
+  } catch (e) {
+    if (e instanceof Error && /UNIQUE constraint failed/.test(e.message)) return false;
+    throw e;
+  }
+}
+
+export async function revokeAdmin(env: Env, did: string): Promise<void> {
+  await env.DB.prepare("DELETE FROM admins WHERE did = ?").bind(did).run();
+}
+
 export interface HeldKeyRow {
   did: string;
   public_key: string;

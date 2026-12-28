@@ -7,6 +7,13 @@
 // for any operator, not just closed ones. Same first-party-HTML-page
 // pattern as accountPage.ts/registerPage.ts, wrapping the exact same
 // registerWard function those already use, never a separate code path.
+//
+// Delegated admins (the `admins` table, db.ts): root can name another
+// account that gets the same console capabilities, so an operator who
+// mostly signs in as a named identity (e.g. for a third-party OIDC
+// integration) doesn't have to keep switching to root's own separate
+// login just to use this console. Granting/revoking that access stays
+// root-only -- see requireRootSession vs. requireAdminSession below.
 
 import type { Env } from "./env.js";
 import { safeFormData } from "./http.js";
@@ -15,18 +22,39 @@ import { readCookie, resolveSession } from "./login.js";
 import { registerIdentity } from "./profile.js";
 import { RegistrarError } from "./registrarError.js";
 import { registerOidcClient } from "./oidc.js";
-import { getNameEntryByDid, listNames, listOidcClients, deleteOidcClient } from "./db.js";
+import { getNameEntryByDid, getNameEntry, listNames, listOidcClients, deleteOidcClient, isAdmin, listAdmins, grantAdmin, revokeAdmin } from "./db.js";
 import type { Did } from "@did-guardian/lib";
 
 const SESSION_COOKIE = "gw_session";
 const MIN_PASSWORD_LENGTH = 12;
 
-async function requireRootSession(request: Request, env: Env): Promise<Did | Response> {
+interface AdminSession {
+  did: Did;
+  /** Root can also grant/revoke admin access (requireRootSession); a delegated admin can use the console but not change who else can. */
+  isRoot: boolean;
+}
+
+async function currentSessionDid(request: Request, env: Env): Promise<Did | null> {
   const sessionId = readCookie(request, SESSION_COOKIE);
-  const wardDid = sessionId ? ((await resolveSession(env, sessionId)) as Did | null) : null;
-  if (!wardDid) {
-    return new Response(null, { status: 302, headers: { location: `/guardian-login?return_to=${encodeURIComponent("/admin")}` } });
-  }
+  return sessionId ? ((await resolveSession(env, sessionId)) as Did | null) : null;
+}
+
+const notLoggedIn = () => new Response(null, { status: 302, headers: { location: `/guardian-login?return_to=${encodeURIComponent("/admin")}` } });
+
+/** Root, or a named account root has delegated admin access to (the `admins` table). */
+async function requireAdminSession(request: Request, env: Env): Promise<AdminSession | Response> {
+  const wardDid = await currentSessionDid(request, env);
+  if (!wardDid) return notLoggedIn();
+  const nameEntry = await getNameEntryByDid(env, wardDid);
+  if (nameEntry?.name === "") return { did: wardDid, isRoot: true };
+  if (await isAdmin(env, wardDid)) return { did: wardDid, isRoot: false };
+  return html(pageShell("Not available", `<h1>Not available</h1><p class="error">This page is only available to this registrar's own root identity, or an account root has given admin access.</p>`), 403);
+}
+
+/** Granting/revoking admin access stays root-only, so the set of admins can't grow on its own say-so. */
+async function requireRootSession(request: Request, env: Env): Promise<Did | Response> {
+  const wardDid = await currentSessionDid(request, env);
+  if (!wardDid) return notLoggedIn();
   const nameEntry = await getNameEntryByDid(env, wardDid);
   if (!nameEntry || nameEntry.name !== "") {
     return html(pageShell("Not available", `<h1>Not available</h1><p class="error">This page is only available to this registrar's own root identity.</p>`), 403);
@@ -34,8 +62,36 @@ async function requireRootSession(request: Request, env: Env): Promise<Did | Res
   return wardDid;
 }
 
+function adminsSectionBody(admins: Array<{ did: string; granted_by: string; created_at: string }>, isRoot: boolean): string {
+  const rows = admins.length
+    ? `<ul class="signers">${admins
+        .map(
+          (a) =>
+            `<li>${escapeHtml(a.did)} <span class="hint">(granted ${escapeHtml(a.created_at)})</span>${
+              isRoot
+                ? ` <form method="post" action="/admin/admins/${encodeURIComponent(a.did)}/revoke" class="inline" onsubmit="return confirm('Revoke admin access for ${escapeHtml(a.did).replace(/'/g, "\\'")}? They can still use their own account normally -- this only removes console access.');"><button type="submit" class="danger">Revoke</button></form>`
+                : ""
+            }</li>`,
+        )
+        .join("")}</ul>`
+    : `<p class="hint">No delegated admins yet -- only root has console access.</p>`;
+  return `
+    <h2>Admins</h2>
+    <p class="hint">Who can use this console, beyond root itself.</p>
+    ${rows}
+    ${
+      isRoot
+        ? `<form method="post" action="/admin/admins/grant">
+             <label>Grant admin access to <input name="name" required pattern="[a-z0-9][a-z0-9-]{1,30}[a-z0-9]" placeholder="e.g. troy"></label>
+             <button type="submit">Grant</button>
+           </form>`
+        : `<p class="hint">Only this registrar's root identity can grant or revoke admin access.</p>`
+    }
+  `;
+}
+
 export async function handleAdminPage(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
 
   const names = await listNames(env, env.REGISTRAR_DOMAIN);
@@ -45,15 +101,42 @@ export async function handleAdminPage(request: Request, env: Env): Promise<Respo
         .join("")}</ul>`
     : `<p class="hint">No accounts yet.</p>`;
 
+  const admins = await listAdmins(env);
+
   const body = `
     <h1>Admin console</h1>
     <p class="hint">Accounts on this registrar -- ${names.length} total.</p>
     ${rows}
     <p><a href="/admin/create-account">Create a new account</a></p>
     <p><a href="/admin/apps">Manage OAuth apps</a> <span class="hint">(for third-party sign-in integrations like Tailscale, Vercel, etc.)</span></p>
+    ${adminsSectionBody(admins, session.isRoot)}
     <p><a href="/account">Back to your own account</a></p>
   `;
   return html(pageShell("Admin console", body));
+}
+
+export async function handleAdminGrantForm(request: Request, env: Env): Promise<Response> {
+  const rootDid = await requireRootSession(request, env);
+  if (rootDid instanceof Response) return rootDid;
+
+  const form = await safeFormData(request);
+  const name = String(form.get("name") ?? "").trim();
+  const target = await getNameEntry(env, env.REGISTRAR_DOMAIN, name);
+  if (!target) {
+    return html(pageShell("Admin console", `<h1>Admin console</h1><p class="error">No account named "${escapeHtml(name)}" exists on this registrar.</p><p><a href="/admin">Back to admin console</a></p>`), 400);
+  }
+  if (target.name === "") {
+    return html(pageShell("Admin console", `<h1>Admin console</h1><p class="error">Root already has full console access -- there's nothing to grant.</p><p><a href="/admin">Back to admin console</a></p>`), 400);
+  }
+  await grantAdmin(env, target.did, rootDid, new Date().toISOString());
+  return new Response(null, { status: 302, headers: { location: "/admin" } });
+}
+
+export async function handleAdminRevoke(request: Request, env: Env, did: string): Promise<Response> {
+  const rootDid = await requireRootSession(request, env);
+  if (rootDid instanceof Response) return rootDid;
+  await revokeAdmin(env, did);
+  return new Response(null, { status: 302, headers: { location: "/admin" } });
 }
 
 function createAccountFormBody(opts: { nameValue?: string; error?: string; credentialMode?: "generate" | "password" } = {}): string {
@@ -96,13 +179,13 @@ function createAccountFormBody(opts: { nameValue?: string; error?: string; crede
 }
 
 export async function handleAdminCreateAccountPage(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
   return html(pageShell("Create account", createAccountFormBody()));
 }
 
 export async function handleAdminCreateAccountForm(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
 
   const form = await safeFormData(request);
@@ -188,7 +271,7 @@ function appsListBody(apps: Array<{ client_id: string; name: string; redirect_ur
 }
 
 export async function handleAdminAppsPage(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
   const apps = await listOidcClients(env);
   return html(pageShell("OAuth apps", appsListBody(apps)));
@@ -211,13 +294,13 @@ function newAppFormBody(opts: { nameValue?: string; redirectUrisValue?: string; 
 }
 
 export async function handleAdminAppsNewPage(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
   return html(pageShell("Add an app", newAppFormBody()));
 }
 
 export async function handleAdminAppsNewForm(request: Request, env: Env): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
 
   const form = await safeFormData(request);
@@ -258,7 +341,7 @@ export async function handleAdminAppsNewForm(request: Request, env: Env): Promis
 }
 
 export async function handleAdminAppsDelete(request: Request, env: Env, clientId: string): Promise<Response> {
-  const session = await requireRootSession(request, env);
+  const session = await requireAdminSession(request, env);
   if (session instanceof Response) return session;
   await deleteOidcClient(env, clientId);
   return new Response(null, { status: 302, headers: { location: "/admin/apps" } });
